@@ -1,0 +1,24 @@
+# Contributing to Cutline
+
+Cutline is a local-first Windows editor for turning talking footage into a rough cut. We welcome small changes that improve setup, accessible editing, media compatibility, or export reliability.
+
+## Run locally
+
+Use Windows x64 and Node.js 22.12 or later. Install FFmpeg and FFprobe on `PATH` to test the native media workflow.
+
+```powershell
+npm ci
+npm test
+npm run dev
+```
+
+Run `npm run demo` and open `http://127.0.0.1:5173/?demo=1` to inspect the renderer with synthetic footage. Use the desktop app to test file dialogs, footage import, and export.
+
+## Submit a change
+
+1. Start from a specific issue or a short description of the behavior you want to improve.
+2. Keep the pull request focused. Describe the expected behavior and the checks you ran.
+3. For editor changes, verify the keyboard path and the behavior in a narrow window. For media changes, include a synthetic sample or instructions for generating one.
+4. Run `npm test` and `npm run build`. For changes to Electron, FFmpeg, or packaging, also run `npm run package:win:dir` on Windows and check an import and export.
+
+[The roadmap](ROADMAP.md) lists small improvements that are good starting points. Contributions to Cutline source are made under [MPL-2.0](LICENSE). Preserve the license and provenance of any third-party materials you add.

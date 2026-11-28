@@ -1,0 +1,72 @@
+{
+  "name": "cutline",
+  "version": "0.4.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "author": "Cutline contributors",
+  "description": "A Windows video editor with local AI pause removal and automatic export.",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
+    "build": "vite build",
+    "start": "electron .",
+    "package:win": "npm run build && electron-builder --win portable --x64",
+    "package:win:dir": "npm run build && electron-builder --win dir --x64",
+    "demo": "vite --host 127.0.0.1",
+    "test": "node --test tests/editing.test.js"
+  },
+  "dependencies": {
+    "onnxruntime-node": "1.31.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "latest",
+    "@vitejs/plugin-react": "latest",
+    "concurrently": "latest",
+    "cross-env": "latest",
+    "electron": "latest",
+    "electron-builder": "latest",
+    "eslint": "latest",
+    "eslint-plugin-react-hooks": "latest",
+    "eslint-plugin-react-refresh": "latest",
+    "globals": "latest",
+    "lucide-react": "latest",
+    "puppeteer-core": "^25.19.0",
+    "react": "latest",
+    "react-dom": "latest",
+    "vite": "latest",
+    "wait-on": "latest"
+  },
+  "build": {
+    "appId": "studio.cutline.editor",
+    "productName": "Cutline",
+    "asar": true,
+    "asarUnpack": ["node_modules/onnxruntime-node/bin/**/*"],
+    "npmRebuild": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*"
+    ],
+    "extraFiles": [
+      { "from": "LICENSE", "to": "LICENSE.txt" },
+      { "from": "THIRD_PARTY_NOTICES.md", "to": "THIRD_PARTY_NOTICES.md" },
+      { "from": "licenses", "to": "licenses" }
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "artifactName": "Cutline-${version}-Windows-${arch}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" role="img" aria-label="Cutline video preview placeholder">
+  <rect width="1080" height="1920" fill="#060b20"/>
+  <path d="M0 620h1080M0 1300h1080" stroke="#223557" stroke-width="2"/>
+  <path d="M320 700h440v520H320z" fill="none" stroke="#7dcff4" stroke-width="4"/>
+  <path d="M320 875h440" stroke="#42a9db" stroke-width="4"/>
+  <path d="M485 945l145 85-145 85z" fill="#c8e9fa"/>
+</svg>

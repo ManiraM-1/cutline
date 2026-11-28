@@ -1,0 +1,13 @@
+/node_modules/
+/dist/
+/release*/
+/outputs/
+/work/
+/.hallmark/
+/coverage/
+/.env*
+/test-export.mp4
+*.cutline
+*.log
+Thumbs.db
+.DS_Store
