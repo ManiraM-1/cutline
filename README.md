@@ -2,11 +2,11 @@
   <img src="docs/assets/cutline-logo.png" width="72" height="72" alt="Cutline logo">
 </p>
 
-# Cutline
+<h1 align="center">Cutline</h1>
 
-Cutline turns talking footage into a rough cut on Windows. Import clips, remove quiet pauses, and export an MP4. Speech detection runs on your computer. The desktop app is currently in alpha.
+<p align="center">Cutline turns talking footage into a rough cut on Windows. Import clips, remove quiet pauses, and export an MP4. Speech detection runs on your computer. The desktop app is currently in alpha.</p>
 
-[Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [License](LICENSE) · [Privacy](PRIVACY.md)
+<p align="center"><a href="CONTRIBUTING.md">Contributing</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="LICENSE">License</a> · <a href="PRIVACY.md">Privacy</a></p>
 
 ![Cutline cover with a split video timeline and audio waveform](docs/assets/cutline-cover.jpg)
 
