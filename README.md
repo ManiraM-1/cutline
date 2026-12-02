@@ -2,7 +2,7 @@
 
 Cutline turns talking footage into a rough cut on Windows. Import clips, remove quiet pauses, and export an MP4. Speech detection runs on your computer. The desktop app is currently in alpha.
 
-[Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [License](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [License](LICENSE) · [Privacy](PRIVACY.md)
 
 ## Adjust your workspace
 

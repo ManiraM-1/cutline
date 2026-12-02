@@ -21,4 +21,6 @@ Run `npm run demo` and open `http://127.0.0.1:5173/?demo=1` to inspect the rende
 3. For editor changes, verify the keyboard path and the behavior in a narrow window. For media changes, include a synthetic sample or instructions for generating one.
 4. Run `npm test` and `npm run build`. For changes to Electron, FFmpeg, or packaging, also run `npm run package:win:dir` on Windows and check an import and export.
 
-[The roadmap](ROADMAP.md) lists small improvements that are good starting points. Contributions to Cutline source are made under [MPL-2.0](LICENSE). Preserve the license and provenance of any third-party materials you add.
+Start with the [good first issues](https://github.com/ManiraM-1/cutline/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or pick an improvement from the [roadmap](ROADMAP.md). Follow the [code of conduct](CODE_OF_CONDUCT.md) when participating in the project.
+
+Contributions to Cutline source are made under [MPL-2.0](LICENSE). Preserve the license and provenance of any third-party materials you add.
