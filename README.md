@@ -4,7 +4,7 @@ Cutline turns talking footage into a rough cut on Windows. Import clips, remove 
 
 [Contributing](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [License](LICENSE) · [Privacy](PRIVACY.md)
 
-![Cutline cover with a split video timeline and audio waveform](docs/assets/cutline-cover.png)
+![Cutline cover with a split video timeline and audio waveform](docs/assets/cutline-cover.jpg)
 
 ## Adjust your workspace
 
