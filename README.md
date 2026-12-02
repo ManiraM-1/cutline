@@ -1,4 +1,8 @@
-# <img src="docs/assets/cutline-logo.png" width="44" height="44" alt=""> Cutline
+<p align="center">
+  <img src="docs/assets/cutline-logo.png" width="72" height="72" alt="Cutline logo">
+</p>
+
+# Cutline
 
 Cutline turns talking footage into a rough cut on Windows. Import clips, remove quiet pauses, and export an MP4. Speech detection runs on your computer. The desktop app is currently in alpha.
 
