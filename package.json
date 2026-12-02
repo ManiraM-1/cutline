@@ -17,7 +17,8 @@
     "package:win": "npm run build && electron-builder --win portable --x64",
     "package:win:dir": "npm run build && electron-builder --win dir --x64",
     "demo": "vite --host 127.0.0.1",
-    "test": "node --test tests/editing.test.js"
+    "test": "node --test tests/editing.test.js",
+    "test:windows": "node --test tests/windows-editing.test.cjs"
   },
   "dependencies": {
     "onnxruntime-node": "1.31.1"
@@ -34,6 +35,7 @@
     "eslint-plugin-react-refresh": "latest",
     "globals": "latest",
     "lucide-react": "latest",
+    "playwright-core": "1.65.1",
     "puppeteer-core": "^25.19.0",
     "react": "latest",
     "react-dom": "latest",

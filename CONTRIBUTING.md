@@ -16,10 +16,10 @@ Run `npm run demo` and open `http://127.0.0.1:5173/?demo=1` to inspect the rende
 
 ## Submit a change
 
-1. Start from a specific issue or a short description of the behavior you want to improve.
-2. Keep the pull request focused. Describe the expected behavior and the checks you ran.
+1. Start from a specific issue or a short description of the behavior you want to improve. Fork Cutline and create a branch from `main` in your fork.
+2. Push the branch to your fork and open a pull request into Cutline’s `main` branch. Describe the expected behavior and the checks you ran. A maintainer may need to approve the Windows workflow the first time you contribute.
 3. For editor changes, verify the keyboard path and the behavior in a narrow window. For media changes, include a synthetic sample or instructions for generating one.
-4. Run `npm test` and `npm run build`. For changes to Electron, FFmpeg, or packaging, also run `npm run package:win:dir` on Windows and check an import and export.
+4. Run `npm test` and `npm run build`. For changes to import, pause removal, or export, also run `npm run test:windows` with FFmpeg and FFprobe on `PATH`. This launches Electron and edits a generated clip in a temporary workspace. For packaging changes, run `npm run package:win:dir` and verify the resulting app.
 
 Start with the [good first issues](https://github.com/ManiraM-1/cutline/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or pick an improvement from the [roadmap](ROADMAP.md). Follow the [code of conduct](CODE_OF_CONDUCT.md) when participating in the project.
 
