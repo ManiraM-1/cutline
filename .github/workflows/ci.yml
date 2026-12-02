@@ -22,3 +22,18 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run package:win:dir
+      - name: Set up FFmpeg for the editing smoke test
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'cutline-ffmpeg.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'cutline-ffmpeg'
+          $url = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+          $sha256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+          Invoke-WebRequest -Uri $url -OutFile $archive -MaximumRetryCount 3
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha256) {
+            throw 'The FFmpeg archive checksum did not match.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          $bin = Join-Path $destination 'ffmpeg-9.1-essentials_build/bin'
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
+      - run: npm run test:windows
