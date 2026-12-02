@@ -4,13 +4,59 @@
 
 <h1 align="center">Cutline</h1>
 
-<p align="center">Cutline is an independent, open-source Windows alternative to <a href="https://edits.instagram.com/desktop/">Instagram Edits</a> for AI-assisted editing of Reels and other short-form videos.</p>
+<p align="center">An open-source video editor for Windows. Edit on a resizable timeline and automate parts of your workflow with AI.</p>
 
-<p align="center">The alpha includes a resizable timeline, clip editing, local AI pause removal, optional MCP integrations, and MP4 export. Automatic captions and transcript-based editing are on the roadmap.</p>
-
-<p align="center"><a href="CONTRIBUTING.md">Contributing</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="LICENSE">License</a> · <a href="PRIVACY.md">Privacy</a></p>
+<p align="center"><a href="#requirements">Get started</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="LICENSE">License</a> · <a href="PRIVACY.md">Privacy</a></p>
 
 ![Cutline cover with a split video timeline and audio waveform](docs/assets/cutline-cover.jpg)
+
+Cutline is in alpha. Use it for short clips and longer recordings such as interviews, tutorials, and screen captures. It’s an independent option alongside editors such as [Instagram Edits](https://edits.instagram.com/desktop/) and [CapCut](https://www.capcut.com/tools/desktop-video-editor).
+
+## What works
+
+- Native Windows desktop shell built with Electron.
+- Import common video files such as MP4, MOV, MKV, and WebM, plus audio files such as MP3 and WAV. Preview support depends on the file’s codecs.
+- Inspect media with `ffprobe` and preview local video without uploading it.
+- Four-track timeline model for overlay, main video, captions, and audio.
+- Select, split, trim, move, and remove clips.
+- Remove quiet pauses and close timeline gaps with speech detection that runs locally.
+- Connect an optional MCP client to inspect footage and propose cuts for review.
+- Undo and redo, keyboard playback, split, and delete shortcuts.
+- Save and open `.cutline` project files.
+- Choose a landscape (16:9), portrait (9:16 or 4:5), or square (1:1) canvas.
+- Export the main video track to H.264/AAC MP4 at the project canvas size.
+- Loading, empty, error, editing, and export-progress states.
+
+Offline captions, transcript-based editing, and export with mixed audio and overlays are on the [roadmap](ROADMAP.md).
+
+## Requirements
+
+- Windows 10 or 11, x64.
+- FFmpeg and FFprobe available on `PATH`. The quickest setup is:
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
+Restart Cutline after installing FFmpeg so the updated `PATH` is visible.
+
+## Run from source
+
+```powershell
+npm ci
+npm test
+npm run dev
+```
+
+Use Node.js 22.12 or later for development. To explore the renderer with synthetic footage, run `npm run demo` and open `http://127.0.0.1:5173/?demo=1`.
+
+Build the Windows x64 application folder:
+
+```powershell
+npm run package:win:dir
+```
+
+The executable and its supporting files appear in `release/win-unpacked/`.
 
 ## Adjust your workspace
 
@@ -41,48 +87,7 @@ Automatic editing currently works on non-overlapping clips on the main video tra
 
 `sampleFrames` returns actual PNG frames to clients that support MCP image content. `findPauses` measures low audio levels and `detectCuts` flags visual shot changes. These two signals are FFmpeg heuristics. The connected AI supplies the reasoning. Cutline does not upload media itself. A connected AI client can send returned frames and metadata to its provider.
 
-The server is off by default and listens only on `127.0.0.1` when enabled. The bearer token grants editing and local media access to a trusted client. Cut previews, transcription, automatic captions, subject tracking, licensed catalogs, Instagram publishing, and the rest of Edits' automation surface are outside this prototype. Compatibility with an official Edits client has not been established.
-
-## What works
-
-- Native Windows desktop shell built with Electron.
-- Import common video and audio formats through the Windows file picker.
-- Inspect media with `ffprobe` and preview local video without uploading it.
-- Four-track timeline model for overlay, main video, captions, and audio.
-- Select, split, trim, move, and remove clips.
-- Undo and redo, keyboard playback, split, and delete shortcuts.
-- Save and open `.cutline` project files.
-- Export the main video track to H.264/AAC MP4 at the project canvas size.
-- Loading, empty, error, editing, and export-progress states.
-
-## Requirements
-
-- Windows 10 or 11, x64.
-- FFmpeg and FFprobe available on `PATH`. The quickest setup is:
-
-```powershell
-winget install --id Gyan.FFmpeg -e
-```
-
-Restart Cutline after installing FFmpeg so the updated `PATH` is visible.
-
-## Run from source
-
-```powershell
-npm ci
-npm test
-npm run dev
-```
-
-Use Node.js 22.12 or later for development. To explore the renderer with synthetic footage, run `npm run demo` and open `http://127.0.0.1:5173/?demo=1`.
-
-Build the Windows x64 application folder:
-
-```powershell
-npm run package:win:dir
-```
-
-The executable and its supporting files appear in `release/win-unpacked/`.
+The server is off by default and listens only on `127.0.0.1` when enabled. The bearer token grants editing and local media access to a trusted client.
 
 ## Shortcuts
 
