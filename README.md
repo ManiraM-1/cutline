@@ -4,7 +4,9 @@
 
 <h1 align="center">Cutline</h1>
 
-<p align="center">Cutline turns talking footage into a rough cut on Windows. Import clips, remove quiet pauses, and export an MP4. Speech detection runs on your computer. The desktop app is currently in alpha.</p>
+<p align="center">Cutline is an independent, open-source Windows alternative to <a href="https://edits.instagram.com/desktop/">Instagram Edits</a> for AI-assisted editing of Reels and other short-form videos.</p>
+
+<p align="center">The alpha includes a resizable timeline, clip editing, local AI pause removal, optional MCP integrations, and MP4 export. Automatic captions and transcript-based editing are on the roadmap.</p>
 
 <p align="center"><a href="CONTRIBUTING.md">Contributing</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="LICENSE">License</a> · <a href="PRIVACY.md">Privacy</a></p>
 
@@ -25,7 +27,7 @@
 
 The bundled [Silero speech model](https://github.com/snakers4/silero-vad/tree/v6.2.3) runs locally using ONNX Runtime. Cutline looks for pauses of at least about half a second with low audio levels, leaves padding around nearby speech, and closes empty timeline gaps. Clips with no audible content are preserved as possible B-roll. The original media files stay untouched. An MCP client, an API key, and an internet connection are optional for the built-in workflow.
 
-Automatic editing currently works on non-overlapping clips on the main video track. A timeline with separate audio, overlays, or captions needs manual editing. Background music and other audible sounds can keep a speech pause from being cut. Much more than pause removal is needed for broad Edits parity.
+Automatic editing currently works on non-overlapping clips on the main video track. A timeline with separate audio, overlays, or captions needs manual editing. Background music and other audible sounds can keep a speech pause from being cut.
 
 ## Edit with an AI client
 
