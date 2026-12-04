@@ -55,6 +55,16 @@ jobs:
             if ($file.Length -eq 0) { throw "Empty notice: $notice" }
           }
 
+          $nativePath = Join-Path $readback 'resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/win32/x64'
+          foreach ($file in @('onnxruntime.dll', 'onnxruntime_binding.node')) {
+            Get-Item -LiteralPath (Join-Path $nativePath $file) -ErrorAction Stop | Out-Null
+          }
+          foreach ($file in @('DirectML.dll', 'dxcompiler.dll')) {
+            if (Test-Path -LiteralPath (Join-Path $nativePath $file)) {
+              throw "Unexpected ONNX GPU library in the release archive: $file"
+            }
+          }
+
           $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $(Split-Path $archive -Leaf)" | Set-Content (Join-Path $directory.FullName 'SHA256SUMS.txt')
           "CUTLINE_SMOKE_EXE=$(Join-Path $readback 'Cutline.exe')" | Add-Content $env:GITHUB_ENV
