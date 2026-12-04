@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -125,7 +125,34 @@ async function inspectMedia(filePath) {
   };
 }
 
+function canRunMediaTool(command) {
+  return new Promise((resolve) => {
+    const check = spawn(command, ['-version'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+    check.once('error', () => resolve(false));
+    check.once('close', (code) => resolve(code === 0));
+  });
+}
+
+async function confirmMediaTools() {
+  const [ffmpeg, ffprobe] = await Promise.all([canRunMediaTool('ffmpeg'), canRunMediaTool('ffprobe')]);
+  const missing = [!ffmpeg && 'FFmpeg', !ffprobe && 'FFprobe'].filter(Boolean);
+  if (!missing.length) return true;
+
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: 'Set up video tools',
+    message: `Cutline could not start ${missing.join(' and ')}.`,
+    detail: 'Install FFmpeg for Windows, then reopen Cutline and try importing again.',
+    buttons: ['Open setup guide', 'Close'],
+    cancelId: 1,
+    defaultId: 0,
+  });
+  if (response === 0) await shell.openExternal('https://github.com/ManiraM-1/cutline#requirements');
+  return false;
+}
+
 ipcMain.handle('media:open', async () => {
+  if (!(await confirmMediaTools())) return [];
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Import media',
     properties: ['openFile', 'multiSelections'],

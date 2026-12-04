@@ -6,7 +6,7 @@
 
 <p align="center">An open-source video editor for Windows. Edit on a resizable timeline and automate parts of your workflow with AI.</p>
 
-<p align="center"><a href="#requirements">Get started</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="LICENSE">License</a> · <a href="PRIVACY.md">Privacy</a></p>
+<p align="center"><a href="#download-the-windows-alpha">Download</a> · <a href="https://github.com/ManiraM-1/cutline/contribute">Good first issues</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="ROADMAP.md">Roadmap</a> · <a href="LICENSE">License</a> · <a href="PRIVACY.md">Privacy</a></p>
 
 ![Cutline cover with a split video timeline and audio waveform](docs/assets/cutline-cover.jpg)
 
@@ -28,6 +28,16 @@ Cutline is in alpha. Use it for short clips and longer recordings such as interv
 - Loading, empty, error, editing, and export-progress states.
 
 Offline captions, transcript-based editing, and export with mixed audio and overlays are on the [roadmap](ROADMAP.md).
+
+## Download the Windows alpha
+
+[Download Cutline v0.4.0-alpha.1 and watch the demo](https://github.com/ManiraM-1/cutline/releases/tag/v0.4.0-alpha.1).
+
+1. Download the Windows x64 ZIP and extract the entire archive.
+2. Install the media tools listed below, then launch `Cutline.exe` from the extracted folder.
+3. Import a clip, select **Auto-edit & export**, and choose where to save the MP4.
+
+For alpha feedback, [open an issue](https://github.com/ManiraM-1/cutline/issues/new/choose) with your Windows version, clip format, and the step you were trying. Use synthetic footage or a clip you can share.
 
 ## Requirements
 

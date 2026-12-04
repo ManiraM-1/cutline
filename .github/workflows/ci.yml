@@ -36,4 +36,59 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $destination
           $bin = Join-Path $destination 'ffmpeg-9.1-essentials_build/bin'
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
-      - run: npm run test:windows
+      - name: Prepare the release archive
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $directory = New-Item -ItemType Directory -Path 'release/publish'
+          $archive = Join-Path $directory.FullName "Cutline-$version-Windows-x64.zip"
+          tar.exe -a -cf $archive -C release/win-unpacked .
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the Windows archive.' }
+
+          $readback = Join-Path $env:RUNNER_TEMP 'cutline-release-test'
+          Expand-Archive -LiteralPath $archive -DestinationPath $readback
+          $notices = @('LICENSE.txt', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'THIRD_PARTY_NOTICES.md')
+          $notices += Get-ChildItem -File licenses | ForEach-Object { "licenses/$($_.Name)" }
+          foreach ($notice in $notices) {
+            $file = Get-Item -LiteralPath (Join-Path $readback $notice) -ErrorAction Stop
+            if ($file.Length -eq 0) { throw "Empty notice: $notice" }
+          }
+
+          $nativePath = Join-Path $readback 'resources/app.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/win32/x64'
+          foreach ($file in @('onnxruntime.dll', 'onnxruntime_binding.node')) {
+            Get-Item -LiteralPath (Join-Path $nativePath $file) -ErrorAction Stop | Out-Null
+          }
+          foreach ($file in @('DirectML.dll', 'dxcompiler.dll')) {
+            if (Test-Path -LiteralPath (Join-Path $nativePath $file)) {
+              throw "Unexpected ONNX GPU library in the release archive: $file"
+            }
+          }
+
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $archive -Leaf)" | Set-Content (Join-Path $directory.FullName 'SHA256SUMS.txt')
+          "CUTLINE_SMOKE_EXE=$(Join-Path $readback 'Cutline.exe')" | Add-Content $env:GITHUB_ENV
+          "CUTLINE_SMOKE_DEMO=$(Join-Path $env:RUNNER_TEMP 'cutline-demo.webm')" | Add-Content $env:GITHUB_ENV
+      - name: Install the recording encoder
+        if: env.CUTLINE_SMOKE_DEMO != ''
+        run: node node_modules/playwright-core/cli.js install ffmpeg
+      - name: Verify packaged editing on Windows
+        shell: pwsh
+        run: |
+          if (!$env:CUTLINE_SMOKE_EXE) {
+            $env:CUTLINE_SMOKE_EXE = Join-Path $env:GITHUB_WORKSPACE 'release/win-unpacked/Cutline.exe'
+          }
+          npm run test:windows
+      - name: Encode the editor demo
+        if: env.CUTLINE_SMOKE_DEMO != ''
+        shell: pwsh
+        run: |
+          ffmpeg -hide_banner -loglevel error -i $env:CUTLINE_SMOKE_DEMO -an -c:v libx264 -crf 21 -pix_fmt yuv420p -movflags +faststart release/publish/Cutline-Windows-demo.mp4
+      - name: Upload the Windows release files
+        if: env.CUTLINE_SMOKE_DEMO != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cutline-windows-x64
+          path: release/publish/
+          if-no-files-found: error
+          compression-level: 0
