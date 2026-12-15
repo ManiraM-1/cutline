@@ -30,15 +30,15 @@ Cutline is in alpha. Use it for short clips and longer recordings such as interv
 - Export the layered composition and mixed audio to H.264/AAC MP4 with automatic hardware encoder detection and CPU fallback.
 - Loading, empty, error, editing, and export-progress states.
 
-Transcript-based editing, more transition styles, and advanced grading are on the [roadmap](ROADMAP.md).
+The [roadmap](ROADMAP.md) tracks upcoming editing, automation, and performance work.
 
 ## Download the Windows alpha
 
-[Download Cutline v0.4.0-alpha.1 and watch the demo](https://github.com/ManiraM-1/cutline/releases/tag/v0.4.0-alpha.1). This download is the initial alpha. Build the current source to try the layered editing tools below.
+[Download Cutline v0.5.0-alpha.1](https://github.com/ManiraM-1/cutline/releases/tag/v0.5.0-alpha.1).
 
-1. Download the Windows x64 ZIP and extract the entire archive.
-2. Install the media tools listed below, then launch `Cutline.exe` from the extracted folder.
-3. Import a clip, select **Auto-edit & export**, and choose where to save the MP4.
+1. Download the portable Windows x64 executable. If you choose the ZIP, extract the entire archive and use `Cutline.exe` inside it.
+2. Install the media tools listed below, then launch Cutline.
+3. Import a clip and choose **Export video**. To remove quiet pauses before saving the MP4, choose **Auto-edit & export** on a Video-only timeline.
 
 For alpha feedback, [open an issue](https://github.com/ManiraM-1/cutline/issues/new/choose) with your Windows version, clip format, and the step you were trying. Use synthetic footage or a clip you can share.
 
