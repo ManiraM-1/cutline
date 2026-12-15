@@ -79,6 +79,7 @@ async function removePauses(project, { signal, onProgress = () => {}, allowMedia
       clips.push({
         ...clip,
         id: index === 0 ? clip.id : randomUUID(),
+        ...(index && clip.transitionIn ? { transitionIn: null } : {}),
         start: toSeconds(outputMs),
         sourceStart: toSeconds(source + start),
         sourceEnd: toSeconds(source + end),

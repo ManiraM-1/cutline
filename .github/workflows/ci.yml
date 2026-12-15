@@ -36,6 +36,16 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $destination
           $bin = Join-Path $destination 'ffmpeg-9.1-essentials_build/bin'
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
+      - name: Fetch the pinned speech regression fixture
+        shell: pwsh
+        run: |
+          $sample = Join-Path $env:RUNNER_TEMP 'cutline-speech.wav'
+          $url = 'https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.4/samples/jfk.wav'
+          Invoke-WebRequest -Uri $url -OutFile $sample -MaximumRetryCount 3
+          if ((Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash -ne '59DFB9A4ACB36FE2A2AFFC14BACBEE2920FF435CB13CC314A08C13F66BA7860E') {
+            throw 'The speech fixture checksum did not match.'
+          }
+          "CUTLINE_SPEECH_SAMPLE=$sample" | Add-Content $env:GITHUB_ENV
       - name: Prepare the release archive
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         shell: pwsh
@@ -78,7 +88,15 @@ jobs:
           if (!$env:CUTLINE_SMOKE_EXE) {
             $env:CUTLINE_SMOKE_EXE = Join-Path $env:GITHUB_WORKSPACE 'release/win-unpacked/Cutline.exe'
           }
+          $recording = $env:CUTLINE_SMOKE_DEMO
+          [Environment]::SetEnvironmentVariable('CUTLINE_SMOKE_DEMO', $null, 'Process')
           npm run test:windows
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged editing verification failed.' }
+          if ($recording) {
+            $env:CUTLINE_SMOKE_DEMO = $recording
+            npm run test:windows
+            if ($LASTEXITCODE -ne 0) { throw 'Editor demo recording failed.' }
+          }
       - name: Encode the editor demo
         if: env.CUTLINE_SMOKE_DEMO != ''
         shell: pwsh

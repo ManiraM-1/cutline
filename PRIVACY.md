@@ -10,6 +10,14 @@ Cutline processes imported video and audio on your computer for previews, pause 
 - Cutline saves exports where you choose. When a connected AI client saves a project for the first time, Cutline can save it in the app’s local data folder.
 - Cutline keeps workspace preferences, the AI connection setting, and its access token in local app data. You can delete project files and exports from the folders where they were saved.
 
+## Offline captions
+
+When you select **Set up captions**, Cutline downloads the speech runtime from GitHub and the model from Hugging Face into local app data. This request downloads setup files. The app transcribes footage on your computer and stores the editable caption text in your project when you save it. The temporary audio used for transcription is removed when the job ends.
+
+## Screen, webcam, and microphone recordings
+
+Recording begins after you approve a source in Cutline and select **Start recording**. The editor saves the result under **Videos / Cutline** on your computer. In combined mode, the screen and webcam are saved as separate WebM files. Microphone capture is optional. Screen capture records the selected monitor or window without system audio. A connected client can request setup and stop an active recording. It receives recording status, and can access saved clips through the existing timeline and media tools once they are added.
+
 ## Optional AI connections
 
 **Connect AI** is off on a fresh install. When enabled, Cutline runs a local Model Context Protocol (MCP) server on `127.0.0.1` and requires a bearer token.

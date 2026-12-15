@@ -12,26 +12,29 @@
 
 Cutline is in alpha. Use it for short clips and longer recordings such as interviews, tutorials, and screen captures. It’s an independent option alongside editors such as [Instagram Edits](https://edits.instagram.com/desktop/) and [CapCut](https://www.capcut.com/tools/desktop-video-editor).
 
-## What works
+## What works in the current source build
 
 - Native Windows desktop shell built with Electron.
-- Import common video files such as MP4, MOV, MKV, and WebM, plus audio files such as MP3 and WAV. Preview support depends on the file’s codecs.
+- Import common video and audio formats, plus PNG and JPEG stills. Video preview support depends on the codec.
 - Inspect media with `ffprobe` and preview local video without uploading it.
-- Four-track timeline model for overlay, main video, captions, and audio.
-- Select, split, trim, move, and remove clips.
+- Edit video, picture overlays, titles, captions, and separate audio on four timeline tracks.
+- Scrub the ruler, read audio waveforms, and split, trim, move, or remove clips. The timeline scrolls as you drag a clip near its edges.
 - Remove quiet pauses and close timeline gaps with speech detection that runs locally.
 - Connect an optional MCP client to inspect footage and propose cuts for review.
 - Undo and redo, keyboard playback, split, and delete shortcuts.
-- Save and open `.cutline` project files.
+- Save and open `.cutline` project files. Cutline writes a complete replacement file before updating the previous save.
 - Choose a landscape (16:9), portrait (9:16 or 4:5), or square (1:1) canvas.
-- Export the main video track to H.264/AAC MP4 at the project canvas size.
+- Generate editable captions from speech locally, add visual transitions, and animate clip position or scale.
+- Grade video, stills, and overlays with exposure, contrast, and saturation controls.
+- Record a monitor, an app window, or a webcam. Capture the screen and webcam together for picture-in-picture, with an optional microphone.
+- Export the layered composition and mixed audio to H.264/AAC MP4 with automatic hardware encoder detection and CPU fallback.
 - Loading, empty, error, editing, and export-progress states.
 
-Offline captions, transcript-based editing, and export with mixed audio and overlays are on the [roadmap](ROADMAP.md).
+Transcript-based editing, more transition styles, and advanced grading are on the [roadmap](ROADMAP.md).
 
 ## Download the Windows alpha
 
-[Download Cutline v0.4.0-alpha.1 and watch the demo](https://github.com/ManiraM-1/cutline/releases/tag/v0.4.0-alpha.1).
+[Download Cutline v0.4.0-alpha.1 and watch the demo](https://github.com/ManiraM-1/cutline/releases/tag/v0.4.0-alpha.1). This download is the initial alpha. Build the current source to try the layered editing tools below.
 
 1. Download the Windows x64 ZIP and extract the entire archive.
 2. Install the media tools listed below, then launch `Cutline.exe` from the extracted folder.
@@ -75,6 +78,13 @@ The executable and its supporting files appear in `release/win-unpacked/`.
 - Open **Workspace layout** in the top toolbar to show or hide panels, adjust sizes with sliders, or reset the layout. Cutline remembers panel sizes on this computer. In narrower windows, use this menu to open either side panel over the viewer.
 - Focus a divider and use the arrow keys to resize it. Press Enter or double-click to reset that divider.
 
+## Finish a layered edit
+
+1. Import your main footage. Import a PNG or JPEG for a still frame, or move it to the **Overlay** track and choose its position in the Inspector.
+2. Seek with the ruler and select **Add text**. Enter your text in the Inspector and choose **Caption** or **Centered title**. Set the duration in seconds.
+3. Import a WAV or MP3 to the **Audio** track. Select an audio or video clip to set its volume. At 0%, that clip is muted.
+4. Select **Export video** to render the on-screen layers and audio together.
+
 ## Automatically remove pauses and gaps
 
 1. Open Cutline and import your raw videos. Place them in order on the main video track.
@@ -83,19 +93,38 @@ The executable and its supporting files appear in `release/win-unpacked/`.
 
 The bundled [Silero speech model](https://github.com/snakers4/silero-vad/tree/v6.2.3) runs locally using ONNX Runtime. Cutline looks for pauses of at least about half a second with low audio levels, leaves padding around nearby speech, and closes empty timeline gaps. Clips with no audible content are preserved as possible B-roll. The original media files stay untouched. An MCP client, an API key, and an internet connection are optional for the built-in workflow.
 
-Automatic editing currently works on non-overlapping clips on the main video track. A timeline with separate audio, overlays, or captions needs manual editing. Background music and other audible sounds can keep a speech pause from being cut.
+Run automatic pause removal while the project has non-overlapping clips on the Video track. Add overlays, captions, and separate audio after the rough cut so those elements stay aligned. Background music and other audible sounds can keep a speech pause from being cut.
+
+## Generate captions and animate clips
+
+1. Select **Set up captions** in the timeline to download the Windows x64 speech runtime and multilingual model once (about 64 MB). Select **Auto captions** to transcribe speech from the Video track on your CPU. Separate Audio-track music is excluded. Review the resulting clips in the Captions track, where you can change the text or timing.
+2. Select an incoming Video clip and choose **Cross-dissolve** or **Dip to black** in the Inspector. Both preserve clip timing and the audio edit. A dissolve uses the previous clip’s post-cut source frames when available, then holds its last frame. A cut after a gap starts the transition from black.
+3. Select a Video or picture overlay clip and find **Transform keyframes** in the Inspector. Choose the time in the clip, enter X, Y, and scale percentages, and add the keyframe. Add another to animate between them. X and Y are percentages of the canvas, and scale is a percentage of the fitted picture.
+4. Select **Export video** to render the captions, transitions, and transforms into the MP4.
+
+The speech download is verified before installation. Transcription runs locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.8.4) and the [Whisper base model](https://huggingface.co/ggerganov/whisper.cpp). Internet access is needed for initial setup.
+
+## Grade, record, and export on Windows
+
+- Select a video, still, or picture overlay and open **Color grade** in the Inspector. Adjust exposure in stops, contrast, or saturation. The preview updates as you adjust a control. Select **Apply grade** to save the change.
+- Select **Record screen or webcam**. Choose a monitor, a window, or the default webcam. The combined mode adds the webcam as a separate picture overlay. The optional microphone goes into the primary clip. Cutline saves WebM recordings under **Videos / Cutline** and adds them to the current timeline after you stop.
+- Select **Export settings** to choose **Automatic (GPU when available)** or **CPU (x264)**. Automatic mode probes NVIDIA NVENC, Intel Quick Sync, AMD AMF, and hardware Media Foundation against the project canvas. Cutline uses CPU encoding when no GPU encoder works or when it fails during export. The export status reports the encoder used. Hardware acceleration applies to H.264 encoding; color filters, captions, and compositing run through FFmpeg's software filters.
 
 ## Edit with an AI client
 
-1. Open Cutline and import one video with audio. For this release, use a project with only main-track clips.
+1. Open Cutline and import a video with audio. Start on the Video track to use the reviewable cut-plan workflow.
 2. Open **Connect AI** and enable the server. Give a local Streamable HTTP MCP client the displayed endpoint and the bearer token. **Copy JSON** supplies a configuration example. Use the configuration format supported by your client.
 3. Ask your client to run this workflow:
 
    > Inspect the clips in Cutline. Find the first clip's pauses, then propose a tighter cut with the timeline ranges to keep. Leave a little space around the speech. Send it to Cutline for me to review before applying it.
 
-4. Review the keep ranges and duration in Cutline. Select **Apply cuts** or **Dismiss plan**. The complete edit is one undo step. The client can check the decision through `getCutPlan`, inspect the updated timeline, and export to a new MP4 at a path you give it.
+4. Review the keep ranges and duration in Cutline. Select **Apply cuts** or **Dismiss plan**. The complete edit is one undo step. The client can check the decision through `getCutPlan`, add text with `addText`, place picture overlays with `addOverlay`, adjust audio with `setClipVolume`, and export the finished composition.
 
 `sampleFrames` returns actual PNG frames to clients that support MCP image content. `findPauses` measures low audio levels and `detectCuts` flags visual shot changes. These two signals are FFmpeg heuristics. The connected AI supplies the reasoning. Cutline does not upload media itself. A connected AI client can send returned frames and metadata to its provider.
+
+After one-time caption setup in the editor, the client can call `generateCaptions`, poll `captionStatus`, set an incoming transition with `setTransition`, and use `setTransformKeyframe` and `removeTransformKeyframe`. Keyframe times passed to MCP are timeline seconds. Start with the rough cut, then finish and export the layered result.
+
+Use `setColorGrade` to adjust a visual clip. Call `requestRecording` to open setup with a suggested mode and microphone preference. Capture begins after the user chooses the source and starts the recording in Cutline. Use `recordingStatus` and `stopRecording` for the approved session. Pass `encoder: "auto"` or `encoder: "cpu"` to `export` and read the encoder from the result or `exportStatus`.
 
 The server is off by default and listens only on `127.0.0.1` when enabled. The bearer token grants editing and local media access to a trusted client.
 
@@ -111,12 +140,13 @@ The server is off by default and listens only on `127.0.0.1` when enabled. The b
 
 ## Current export boundary
 
-Version 0.4 exports the main video track to H.264/AAC and represents unclosed gaps as black and silence. It rejects overlapping main-track clips. MCP export also rejects projects with non-main tracks and only creates new output files. Full compositing, separate audio mixing, overlays, captions, and transform keyframes remain unimplemented.
+The Video track accepts sequential videos and stills. Empty parts of that track render black while any active overlay, text, or separate audio continues. The Overlay track carries muted pictures or videos and centered titles. Captions are rendered into the picture. The Audio track is mixed with the Video track. MCP export always creates a new file.
 
 ## Architecture
 
 - `src/`: React editor UI and immutable project state.
-- `electron/main.cjs`: Windows dialogs, local-media protocol, project persistence, FFprobe inspection, and FFmpeg export.
+- `electron/main.cjs`: Windows dialogs, local-media protocol, project persistence, and FFprobe inspection.
+- `electron/export.cjs`: FFmpeg timeline composition and MP4 export.
 - `electron/preload.cjs`: narrow IPC bridge; renderer code has no Node access.
 - `electron/automation.cjs`: token-authenticated MCP endpoint and tool validation.
 - `electron/media-analysis.cjs`: pause detection, shot changes, and source frame sampling.

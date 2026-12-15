@@ -88,6 +88,57 @@ const tools = [
   }, ['path']),
   tool('importMedia', 'Import a local media file and add it to the composition.', { path: string('Absolute local media path.') }, ['path']),
   tool('importToMediaBin', 'Import a local media file into the media panel without placing it on the timeline.', { path: string('Absolute local media path.') }, ['path']),
+  tool('setColorGrade', 'Set exposure, contrast, or saturation on a Video or picture overlay clip.', {
+    id: string('Visual timeline clip UUID.'),
+    exposure: number('Exposure in stops from -2 to +2.', { minimum: -2, maximum: 2 }),
+    contrast: number('Contrast percentage. 100 is neutral.', { minimum: 50, maximum: 150 }),
+    saturation: number('Saturation percentage. 0 is monochrome and 100 is neutral.', { minimum: 0, maximum: 200 }),
+  }, ['id']),
+  tool('requestRecording', 'Open recording setup for user review. The user selects a source and starts capture in Cutline.', {
+    mode: string('Capture mode. Defaults to screen.', { enum: ['screen', 'webcam', 'screen-webcam'] }),
+    microphone: boolean('Suggest including the microphone. Defaults to false.'),
+  }),
+  tool('recordingStatus', 'Get the current local recording phase and latest saved clip count.'),
+  tool('stopRecording', 'Stop the active user-approved recording and save it to the timeline.'),
+  tool('generateCaptions', 'Start local speech transcription of the Video track and add editable timed captions. Poll captionStatus for completion.', {
+    language: string('Whisper language code, for example en, hi, or auto. Defaults to automatic detection.'),
+  }),
+  tool('captionStatus', 'Check offline caption setup, transcription progress, and the number of captions generated.'),
+  tool('cancelCaptions', 'Cancel the current caption setup or transcription job.'),
+  tool('setTransition', 'Set the visual transition at the start of a Video clip without shifting timeline positions.', {
+    id: string('Incoming Video clip UUID.'),
+    type: string('Visual transition type.', { enum: ['none', 'dissolve', 'dip-to-black'] }),
+    duration: number('Transition duration in seconds. Defaults to 0.5.', { minimum: 0.1, maximum: 3 }),
+  }, ['id', 'type']),
+  tool('setTransformKeyframe', 'Add or replace a linear position and scale keyframe on a Video or Overlay clip.', {
+    id: string('Video or picture overlay clip UUID.'),
+    time,
+    x: number('Horizontal offset as a percent of the canvas width.', { minimum: -100, maximum: 100 }),
+    y: number('Vertical offset as a percent of the canvas height.', { minimum: -100, maximum: 100 }),
+    scale: number('Scale as a percent of the fitted picture size.', { minimum: 25, maximum: 250 }),
+  }, ['id', 'time', 'x', 'y', 'scale']),
+  tool('removeTransformKeyframe', 'Remove a transform keyframe at the given timeline time.', {
+    id: string('Video or picture overlay clip UUID.'),
+    time,
+  }, ['id', 'time']),
+  tool('addText', 'Add a timed caption or centered title to the composition.', {
+    text: string('Text to display.', { minLength: 1, maxLength: 160 }),
+    start: time,
+    duration: number('Visible duration in seconds.', { minimum: 0.1, maximum: 3600 }),
+    layout: string('Text placement. Defaults to caption.', { enum: ['caption', 'title'] }),
+  }, ['text', 'start', 'duration']),
+  tool('addOverlay', 'Place a muted picture-in-picture clip from the media bin.', {
+    mediaId: assetId,
+    start: time,
+    duration: number('Visible duration in seconds. Defaults to the source duration.', { minimum: 0.04, maximum: 3600 }),
+    position: string('Placement on the canvas. Defaults to bottom right.', {
+      enum: ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'center'],
+    }),
+  }, ['mediaId', 'start']),
+  tool('setClipVolume', 'Set the playback and export volume of a Video or Audio clip.', {
+    id: string('Timeline clip UUID.'),
+    percent: number('Clip volume from muted to original level.', { minimum: 0, maximum: 100 }),
+  }, ['id', 'percent']),
   tool('selectById', 'Select an element by UUID.', {
     id: string('Element UUID.'),
     addToSelection: boolean('Reserved for multi-selection; currently false only.'),
@@ -135,8 +186,11 @@ const tools = [
   tool('jumpToPreviousClip', 'Jump the playhead to the previous element boundary.'),
   tool('getZoom', 'Get the timeline zoom level.'),
   tool('setZoom', 'Set the timeline zoom level.', { level: number('Zoom from 0.6 to 2.2.', { minimum: 0.6, maximum: 2.2 }) }, ['level']),
-  tool('export', 'Export the current main video track to an MP4 file.', { path: string('Absolute .mp4 output path.') }, ['path']),
-  tool('exportStatus', 'Get current export state and progress.'),
+  tool('export', 'Export the composition, including grading, layers, text, and mixed audio, to MP4. Reports the encoder used.', {
+    path: string('Absolute .mp4 output path.'),
+    encoder: string('Use automatic GPU selection or force CPU encoding. Defaults to the project preference.', { enum: ['auto', 'cpu'] }),
+  }, ['path']),
+  tool('exportStatus', 'Get export state, progress, and the detected hardware or CPU encoder.'),
   tool('wait', 'Wait briefly on the server for deterministic AI batches.', { seconds: number('Seconds to wait, capped at 10.', { minimum: 0, maximum: 10 }) }),
 ];
 

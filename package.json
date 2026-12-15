@@ -18,7 +18,7 @@
     "package:win:dir": "npm run build && electron-builder --win dir --x64",
     "demo": "vite --host 127.0.0.1",
     "test": "node --test tests/editing.test.js",
-    "test:windows": "node --test tests/windows-editing.test.cjs"
+    "test:windows": "node --test --test-concurrency=1 tests/windows-editing.test.cjs tests/windows-recording.test.cjs"
   },
   "dependencies": {
     "onnxruntime-node": "1.31.1"
@@ -66,6 +66,7 @@
       { "from": "licenses", "to": "licenses" }
     ],
     "win": {
+      "icon": "docs/assets/cutline-logo.png",
       "target": [
         "portable"
       ],
