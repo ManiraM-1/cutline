@@ -113,3 +113,38 @@ test('color grading keeps legacy clips neutral and validates all adjustable valu
   assert.throws(() => normalizeGrade({ exposure: Infinity }), /out of range/);
   assert.throws(() => normalizeGrade({ saturation: -1 }), /out of range/);
 });
+
+test('transcript ripple cuts split layers, shift captions and keep source-time effects', async () => {
+  const { makeTranscript, readTranscript, planTranscriptCuts, applyTranscriptCuts } = await import('../src/transcript.js');
+  const video = { id: 'video', trackId: 'video-main', mediaId: 'file', start: 0, sourceStart: 4, sourceEnd: 14,
+    keyframes: [{ time: 9, x: 0, y: 0, scale: 100 }], transitionIn: { type: 'dissolve' } };
+  const overlay = { id: 'overlay', trackId: 'overlay-1', start: 1, sourceStart: 0, sourceEnd: 7 };
+  const caption = { id: 'caption', trackId: 'captions', start: 6, sourceStart: 0, sourceEnd: 1 };
+  const audio = { id: 'audio', trackId: 'audio-1', start: 0, sourceStart: 2, sourceEnd: 12 };
+  const project = { clips: [video, overlay, caption, audio], media: [{ id: 'file', path: 'clip.mp4' }] };
+  project.transcript = makeTranscript(project, [{ start: 2, end: 5, text: 'Cut me' }, { start: 6, end: 7, text: 'Keep me' }]);
+  const [cut, keep] = readTranscript(project).cues;
+  assert.equal(planTranscriptCuts(project, [cut.id]).removed, 3);
+  const edited = applyTranscriptCuts(project, [cut.id]);
+  assert.deepEqual(edited.clips.filter((item) => item.trackId === 'video-main')
+    .map(({ start, sourceStart, sourceEnd }) => [start, sourceStart, sourceEnd]), [[0, 4, 6], [2, 9, 14]]);
+  assert.equal(edited.clips[1].transitionIn, null);
+  assert.deepEqual(edited.clips[1].keyframes, video.keyframes);
+  assert.deepEqual(edited.clips.filter((item) => item.trackId === 'overlay-1')
+    .map(({ start, sourceStart, sourceEnd }) => [start, sourceStart, sourceEnd]), [[1, 0, 1], [2, 4, 7]]);
+  assert.equal(edited.clips.find((item) => item.id === 'caption').start, 3);
+  assert.equal(edited.clips.filter((item) => item.trackId === 'audio-1').length, 2);
+  assert.deepEqual(readTranscript(edited).cues, [{ ...keep, start: 3, end: 4 }]);
+  assert.equal(readTranscript({ ...project, clips: [{ ...video, start: 0.5 }] }).status, 'stale');
+});
+
+test('3D cube LUTs round-trip with RGB domains and reject malformed grids', async () => {
+  const { parseCube, cubeText } = await import('../electron/lut.mjs');
+  const text = 'TITLE "Name #2"\nLUT_3D_SIZE 2\nDOMAIN_MIN -0.25 0 0\n' + '0.5 0.25 1.0 # RGB\n'.repeat(8);
+  const lut = parseCube(text, 'File');
+  assert.equal(lut.name, 'Name #2');
+  assert.deepEqual(lut.domainMin, [-0.25, 0, 0]);
+  assert.deepEqual(parseCube(cubeText(lut), lut.name), lut);
+  assert.throws(() => parseCube(text.replace('SIZE 2', 'SIZE 3'), 'File'), /valid 3D/);
+  assert.throws(() => parseCube(text.replace('DOMAIN_MIN -0.25', 'DOMAIN_MIN 2'), 'File'), /valid 3D/);
+});

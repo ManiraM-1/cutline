@@ -1814,3 +1814,39 @@ button[aria-busy="true"] {
   border: 0;
   accent-color: var(--color-accent);
 }
+
+.transcript-dialog { width: min(650px, calc(100% - 32px)); }
+.transcript-dialog .automation-panel { display: grid; gap: var(--space-md); }
+.transcript-dialog .automation-panel-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-md);
+}
+.transcript-list {
+  max-height: min(48vh, 450px);
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block: 1px solid var(--color-rule-2);
+}
+.transcript-list li { display: flex; gap: 16px; align-items: baseline; padding: 10px 0; }
+.transcript-list li + li { border-top: 1px solid var(--color-rule-2); }
+.transcript-list label { display: flex; align-items: baseline; gap: 10px; cursor: pointer; }
+.transcript-reason { overflow-wrap: anywhere; }
+.transcript-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+
+.lut-preview { pointer-events: none; }
+.lut-preview-warning {
+  position: absolute;
+  inset-inline: 4px;
+  bottom: 4px;
+  padding: 4px;
+  color: white;
+  background: #0a1122d9;
+  text-align: center;
+}
+.clip-scope { display: grid; gap: var(--space-xs); margin-top: var(--space-sm); }
+.clip-scope canvas { width: 100%; height: auto; border: var(--rule-hair) solid var(--color-rule-2); }
+.clip-scope p { color: var(--color-ink-2); font-size: 0.8rem; }

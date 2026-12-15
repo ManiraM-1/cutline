@@ -7,14 +7,17 @@ const { createAutomationService } = require('./automation.cjs');
 const { analyzeMedia, audioPeaks } = require('./media-analysis.cjs');
 const { removePauses, validateTimeline } = require('./auto-edit.cjs');
 const { buildTimeline, makeExportArgs, exportCanvas } = require('./export.cjs');
+const { readColorScopes } = require('./color-render.cjs');
+const { maxLutBytes, parseCube } = require('./lut.mjs');
 const { createCaptionsService } = require('./captions.cjs');
 const { createRecordingService } = require('./recording.cjs');
+const { selectProcessing, processingOnCpu, processingInfo } = require('./video-processing.cjs');
 const { selectEncoder, softwareEncoder, encoderInfo } = require('./video-encoder.cjs');
 
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'cutline-media',
-    privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true },
+    privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true },
   },
 ]);
 
@@ -109,7 +112,7 @@ async function inspectMedia(filePath) {
     'error',
     '-protocol_whitelist', 'file,pipe',
     '-show_entries',
-    'format=duration,size,format_name:stream=index,codec_type,codec_name,width,height,r_frame_rate',
+    'format=duration,size,format_name:stream=index,codec_type,codec_name,width,height,r_frame_rate,pix_fmt',
     '-of',
     'json',
     filePath,
@@ -132,6 +135,7 @@ async function inspectMedia(filePath) {
     height: Number(video?.height || 0),
     frameRate: Number(rateTop) / Math.max(1, Number(rateBottom)),
     videoCodec: video?.codec_name || null,
+    pixelFormat: video?.pix_fmt || null,
     audioCodec: audio?.codec_name || null,
     hasVideo: Boolean(video),
     hasAudio: Boolean(audio),
@@ -228,7 +232,9 @@ ipcMain.handle('project:open', async () => {
 async function runExport(project, outputPath, overwrite = false, options = {}) {
   const { signal, onProgress } = options;
   const mode = options.encoder ?? project.exportEncoder ?? 'auto';
+  const processingMode = options.processing ?? project.exportProcessing ?? 'auto';
   if (!['auto', 'cpu'].includes(mode)) throw new Error('Choose automatic or CPU encoding.');
+  if (!['auto', 'cpu'].includes(processingMode)) throw new Error('Choose automatic or CPU video processing.');
   signal?.throwIfAborted();
   if (activeExport) throw new Error('An export is already running.');
   requireLocalPath(outputPath, new Set(['.mp4']));
@@ -241,7 +247,7 @@ async function runExport(project, outputPath, overwrite = false, options = {}) {
   if (project.media.some((media) => normalizePath(media.path) === normalizePath(outputPath))) {
     throw new Error('Choose an export file that is different from your source media.');
   }
-  const job = { active: true, progress: 0, state: 'running', encoder: null, fallback: false };
+  const job = { active: true, progress: 0, state: 'running', encoder: null, fallback: false, processing: null, processingFallback: false };
   activeExport = job;
   let stagingDirectory;
   const sendProgress = (progress) => {
@@ -257,30 +263,46 @@ async function runExport(project, outputPath, overwrite = false, options = {}) {
     if (existing && !overwrite) throw new Error('The output file already exists. Choose a new path.');
     stagingDirectory = await fs.mkdtemp(path.join(path.dirname(outputPath), '.cutline-export-'));
     const stagedVideo = path.join(stagingDirectory, 'output.mp4');
-    let encoder = await selectEncoder(mode, canvas);
-    signal?.throwIfAborted();
-    job.encoder = encoderInfo(encoder);
-    job.fallback = mode === 'auto' && !encoder.hardware;
-    let args = await makeExportArgs(project, timeline, stagingDirectory, stagedVideo, encoder);
-    try {
-      await encode(args);
-    } catch (error) {
-      if (!encoder.hardware || signal?.aborted) throw error;
-      // Some drivers initialize on the probe but reject real footage. Retry in the same job.
-      await fs.unlink(stagedVideo).catch((unlinkError) => { if (unlinkError.code !== 'ENOENT') throw unlinkError; });
-      encoder = softwareEncoder;
-      job.encoder = encoderInfo(encoder);
-      job.fallback = true;
-      sendProgress(0);
-      args = await makeExportArgs(project, timeline, stagingDirectory, stagedVideo, encoder);
-      await encode(args);
+    const [preferredEncoder, preferredProcessing] = await Promise.all([
+      selectEncoder(mode, canvas), selectProcessing(processingMode, timeline),
+    ]);
+    const variants = [preferredProcessing];
+    if (preferredProcessing.composite && preferredProcessing.decode) {
+      variants.push({ decode: true, composite: false }, { decode: false, composite: true });
     }
+    if (preferredProcessing.decode || preferredProcessing.composite) variants.push(processingOnCpu);
+    const encoders = preferredEncoder.hardware ? [preferredEncoder, softwareEncoder] : [preferredEncoder];
+    let renderError;
+    render: for (const processing of variants) {
+      for (const encoder of encoders) {
+        signal?.throwIfAborted();
+        job.encoder = encoderInfo(encoder);
+        job.processing = processingInfo(timeline, processing);
+        job.fallback = mode === 'auto' && !encoder.hardware;
+        job.processingFallback = processing !== preferredProcessing;
+        if (renderError) sendProgress(0);
+        const args = await makeExportArgs(project, timeline, stagingDirectory, stagedVideo, encoder, processing);
+        try {
+          await encode(args);
+          renderError = null;
+          break render;
+        } catch (error) {
+          if (signal?.aborted || error.code === 'ENOENT') throw error;
+          renderError = error;
+          await fs.unlink(stagedVideo).catch((unlinkError) => {
+            if (unlinkError.code !== 'ENOENT') throw unlinkError;
+          });
+        }
+      }
+    }
+    if (renderError) throw renderError;
     signal?.throwIfAborted();
     if (overwrite) await fs.rename(stagedVideo, outputPath);
     else await fs.copyFile(stagedVideo, outputPath, fs.constants.COPYFILE_EXCL);
     sendProgress(1);
     job.state = 'done';
-    return { path: outputPath, encoder: job.encoder, fallback: job.fallback };
+    return { path: outputPath, encoder: job.encoder, fallback: job.fallback,
+      processing: job.processing, processingFallback: job.processingFallback };
   } catch (error) {
     job.state = signal?.aborted ? 'canceled' : 'failed';
     throw error;
@@ -380,6 +402,30 @@ async function generateCaptions(language) {
   return captions.generate(project, language);
 }
 
+ipcMain.handle('lut:import', async () => {
+  const selection = await dialog.showOpenDialog(mainWindow, {
+    title: 'Import 3D LUT', properties: ['openFile'],
+    filters: [{ name: '3D LUT', extensions: ['cube'] }],
+  });
+  if (selection.canceled) return null;
+  const file = selection.filePaths[0];
+  requireLocalPath(file, new Set(['.cube']));
+  const handle = await fs.open(file, 'r');
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile() || stats.size > maxLutBytes) throw new Error('Choose a .cube file up to 4 MB.');
+    const data = Buffer.alloc(maxLutBytes + 1);
+    const { bytesRead } = await handle.read(data, 0, data.length, 0);
+    if (bytesRead > maxLutBytes) throw new Error('Choose a .cube file up to 4 MB.');
+    return { id: crypto.randomUUID(), ...parseCube(data.toString('utf8', 0, bytesRead), path.basename(file, path.extname(file))) };
+  } finally {
+    await handle.close();
+  }
+});
+
+const scopesFor = (project, id, time) => readColorScopes(project, id, time, (file) => readableMedia.has(file));
+ipcMain.handle('color:scopes', (_event, project, id, time) => scopesFor(project, id, time));
+
 ipcMain.handle('captions:status', () => captions.status());
 ipcMain.handle('captions:setup', () => captions.setup());
 ipcMain.handle('captions:generate', () => generateCaptions());
@@ -435,12 +481,17 @@ async function handleAutomationTool(name, args) {
     return analyzeMedia(automation.getState()?.project, name, args);
   }
 
+  if (name === 'getColorScopes') {
+    const { project } = await sendAutomationCommand('__projectSnapshot', {});
+    return scopesFor(project, args.id, args.time);
+  }
+
   if (name === 'exportStatus') return activeExport || lastExport || { active: false, progress: 0, state: 'idle' };
 
   if (name === 'export') {
     const { project } = await sendAutomationCommand('__projectSnapshot', {});
     requireLocalPath(args.path, new Set(['.mp4']));
-    const result = await runExport(project, args.path, false, { encoder: args.encoder });
+    const result = await runExport(project, args.path, false, { encoder: args.encoder, processing: args.processing });
     return { ok: true, ...result };
   }
 
@@ -480,12 +531,19 @@ ipcMain.on('automation:result', (_event, result) => {
 });
 
 app.whenReady().then(() => {
-  protocol.handle('cutline-media', (request) => {
+  protocol.handle('cutline-media', async (request) => {
     const url = new URL(request.url);
     const filePath = url.searchParams.get('path');
     if (!filePath || !readableMedia.has(filePath)) return new Response('Media is not available.', { status: 404 });
     const range = request.headers.get('range');
-    return net.fetch(pathToFileURL(filePath).toString(), range ? { headers: { Range: range } } : {});
+    const response = await net.fetch(pathToFileURL(filePath).toString(), range ? { headers: { Range: range } } : {});
+    const origin = request.headers.get('origin');
+    const developmentOrigin = process.env.VITE_DEV_SERVER_URL && new URL(process.env.VITE_DEV_SERVER_URL).origin;
+    if (!origin || (origin !== developmentOrigin && origin !== 'null')) return response;
+    const headers = new Headers(response.headers);
+    headers.set('Access-Control-Allow-Origin', origin);
+    headers.append('Vary', 'Origin');
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   });
   recording = createRecordingService({ app, desktopCapturer, inspectMedia, allowMedia: (file) => readableMedia.add(file) });
   captions = createCaptionsService({
