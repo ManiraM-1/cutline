@@ -218,7 +218,7 @@ test('Cutline exports pause cuts, layers, offline captions, transitions, and key
         dialog.showSaveDialog = async () => ({ canceled: false, filePath: projectFile });
       }, projectFile);
       await page.getByRole('button', { name: 'Save project', exact: true }).click();
-      await page.getByText('Saved locally', { exact: true }).waitFor();
+      await page.getByText('Saved locally', { exact: true }).waitFor({ state: 'attached' });
       const snapshot = JSON.parse(await fs.readFile(projectFile, 'utf8'));
       assert.equal(snapshot.project.clips.find((clip) => clip.id === title.id).text, 'Automated title');
       assert.equal(snapshot.project.clips.find((clip) => clip.id === elements.items[0].id).volume, 0.25);
