@@ -1,11 +1,15 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, net, protocol, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createAutomationService } = require('./automation.cjs');
-const { analyzeMedia } = require('./media-analysis.cjs');
+const { analyzeMedia, audioPeaks } = require('./media-analysis.cjs');
 const { removePauses, validateTimeline } = require('./auto-edit.cjs');
+const { buildTimeline, makeExportArgs, exportCanvas } = require('./export.cjs');
+const { createCaptionsService } = require('./captions.cjs');
+const { createRecordingService } = require('./recording.cjs');
+const { selectEncoder, softwareEncoder, encoderInfo } = require('./video-encoder.cjs');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -16,12 +20,16 @@ protocol.registerSchemesAsPrivileged([
 
 let mainWindow;
 let automation;
+let captions;
+let recording;
+let lastExport;
 let automationReady;
 let activeExport = null;
 let autoEditJob = null;
 const readableMedia = new Set();
 const pendingAutomationCommands = new Map();
-const mediaExtensions = new Set(['.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi', '.mp3', '.wav', '.m4a', '.aac']);
+const imageExtensions = new Set(['.png', '.jpg', '.jpeg']);
+const mediaExtensions = new Set(['.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi', '.mp3', '.wav', '.m4a', '.aac', ...imageExtensions]);
 
 function requireLocalPath(filePath, extensions) {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || filePath.startsWith('\\\\') ||
@@ -60,11 +68,15 @@ function createWindow() {
     },
   });
 
-  if (process.env.VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
-  }
+  const editorURL = process.env.VITE_DEV_SERVER_URL || pathToFileURL(path.join(__dirname, '..', 'dist', 'index.html')).toString();
+  const route = new URL(editorURL);
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, destination) => {
+    const target = new URL(destination);
+    if (target.origin !== route.origin || target.pathname !== route.pathname) event.preventDefault();
+  });
+  recording.bind(mainWindow, route);
+  mainWindow.loadURL(editorURL);
 }
 
 function runJson(command, args) {
@@ -105,7 +117,8 @@ async function inspectMedia(filePath) {
   const video = probe.streams?.find((stream) => stream.codec_type === 'video');
   const audio = probe.streams?.find((stream) => stream.codec_type === 'audio');
   const [rateTop = '0', rateBottom = '1'] = (video?.r_frame_rate || '0/1').split('/');
-  const duration = Number(probe.format?.duration || 0);
+  const isImage = imageExtensions.has(path.extname(filePath).toLowerCase());
+  const duration = isImage ? 4 : Number(probe.format?.duration || 0);
   if ((!video && !audio) || !Number.isFinite(duration) || duration < 0.04) {
     throw new Error('The file has no supported media stream with a usable duration.');
   }
@@ -122,6 +135,7 @@ async function inspectMedia(filePath) {
     audioCodec: audio?.codec_name || null,
     hasVideo: Boolean(video),
     hasAudio: Boolean(audio),
+    isImage,
   };
 }
 
@@ -157,7 +171,7 @@ ipcMain.handle('media:open', async () => {
     title: 'Import media',
     properties: ['openFile', 'multiSelections'],
     filters: [
-      { name: 'Video and audio', extensions: ['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi', 'mp3', 'wav', 'm4a', 'aac'] },
+      { name: 'Video, audio, and images', extensions: [...mediaExtensions].map((extension) => extension.slice(1)) },
       { name: 'All files', extensions: ['*'] },
     ],
   });
@@ -167,6 +181,23 @@ ipcMain.handle('media:open', async () => {
   return media;
 });
 
+ipcMain.handle('media:waveform', (_event, filePath, duration) => {
+  requireLocalPath(filePath, mediaExtensions);
+  if (!readableMedia.has(filePath)) return [];
+  return audioPeaks(filePath, duration);
+});
+
+async function saveProjectFile(filePath, project) {
+  requireLocalPath(filePath, new Set(['.cutline']));
+  const staged = path.join(path.dirname(filePath), '.cutline-' + crypto.randomUUID() + '.tmp');
+  try {
+    await fs.writeFile(staged, JSON.stringify({ schemaVersion: 1, project }, null, 2), { encoding: 'utf8', flag: 'wx', flush: true });
+    await fs.rename(staged, filePath);
+  } finally {
+    await fs.unlink(staged).catch(() => {});
+  }
+}
+
 ipcMain.handle('project:save', async (_event, project) => {
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Save Cutline project',
@@ -174,7 +205,7 @@ ipcMain.handle('project:save', async (_event, project) => {
     filters: [{ name: 'Cutline project', extensions: ['cutline'] }],
   });
   if (result.canceled || !result.filePath) return null;
-  await fs.writeFile(result.filePath, JSON.stringify({ schemaVersion: 1, project }, null, 2), 'utf8');
+  await saveProjectFile(result.filePath, project);
   return result.filePath;
 });
 
@@ -194,92 +225,23 @@ ipcMain.handle('project:open', async () => {
   return { filePath: result.filePaths[0], project: parsed.project };
 });
 
-function makeExportArgs(project, outputPath, overwrite) {
-  const clips = project.clips
-    .filter((clip) => clip.trackId === 'video-main')
-    .sort((a, b) => a.start - b.start);
-  if (!clips.length) throw new Error('Add at least one video clip before exporting.');
-
-  const mediaById = new Map(project.media.map((item) => [item.id, item]));
-  const inputs = [];
-  const filters = [];
-  const concatLabels = [];
-  const width = Number(project.canvas?.width || 1080);
-  const height = Number(project.canvas?.height || 1920);
-  const frameRate = Number(project.canvas?.frameRate || 30);
-
-  let cursor = 0;
-  clips.forEach((clip, index) => {
-    const media = mediaById.get(clip.mediaId);
-    if (!media) throw new Error(`Missing media for clip ${clip.id}.`);
-    if (!readableMedia.has(media.path)) throw new Error('Reimport media before exporting.');
-    const sourceStart = Number(clip.sourceStart || 0);
-    const sourceEnd = Number(clip.sourceEnd || media.duration);
-    const duration = Math.max(0.04, sourceEnd - sourceStart);
-    inputs.push('-ss', String(sourceStart), '-t', String(duration + 0.25), '-protocol_whitelist', 'file,pipe', '-i', media.path);
-    const gap = clip.start - cursor;
-    const tolerance = 0.002;
-    if (gap < -tolerance) throw new Error('Main-track clips overlap. Move clips apart before exporting.');
-    if (gap > tolerance) {
-      filters.push(
-        `color=c=black:s=${width}x${height}:r=${frameRate}:d=${gap},format=yuv420p[vg${index}]`,
-        `anullsrc=r=48000:cl=stereo,atrim=duration=${gap}[ag${index}]`,
-      );
-      concatLabels.push(`[vg${index}][ag${index}]`);
-    }
-    cursor = clip.start + duration;
-    filters.push(
-      `[${index}:v]trim=duration=${duration},setpts=PTS-STARTPTS,` +
-        `scale=${width}:${height}:force_original_aspect_ratio=decrease,` +
-        `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${frameRate},format=yuv420p[v${index}]`,
-    );
-    if (media.hasAudio) {
-      filters.push(
-        `[${index}:a]atrim=duration=${duration},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[a${index}]`,
-      );
-    } else {
-      filters.push(`anullsrc=r=48000:cl=stereo,atrim=duration=${duration},asetpts=PTS-STARTPTS[a${index}]`);
-    }
-    concatLabels.push(`[v${index}][a${index}]`);
-  });
-
-  filters.push(`${concatLabels.join('')}concat=n=${concatLabels.length}:v=1:a=1[vout][aout]`);
-  return [
-    overwrite ? '-y' : '-n',
-    '-nostdin',
-    ...inputs,
-    '-filter_complex',
-    filters.join(';'),
-    '-map',
-    '[vout]',
-    '-map',
-    '[aout]',
-    '-c:v',
-    'libx264',
-    '-preset',
-    'medium',
-    '-crf',
-    '18',
-    '-c:a',
-    'aac',
-    '-b:a',
-    '192k',
-    '-movflags',
-    '+faststart',
-    '-progress',
-    'pipe:2',
-    '-nostats',
-    outputPath,
-  ];
-}
-
 async function runExport(project, outputPath, overwrite = false, options = {}) {
   const { signal, onProgress } = options;
+  const mode = options.encoder ?? project.exportEncoder ?? 'auto';
+  if (!['auto', 'cpu'].includes(mode)) throw new Error('Choose automatic or CPU encoding.');
   signal?.throwIfAborted();
   if (activeExport) throw new Error('An export is already running.');
-  const total = Math.max(...project.clips.filter((clip) => clip.trackId === 'video-main')
-    .map((clip) => clip.start + clip.sourceEnd - clip.sourceStart));
-  const job = { active: true, progress: 0, state: 'running' };
+  requireLocalPath(outputPath, new Set(['.mp4']));
+  const canvas = exportCanvas(project);
+  const timeline = buildTimeline(project, (mediaPath) => readableMedia.has(mediaPath));
+  const normalizePath = (filePath) => {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  if (project.media.some((media) => normalizePath(media.path) === normalizePath(outputPath))) {
+    throw new Error('Choose an export file that is different from your source media.');
+  }
+  const job = { active: true, progress: 0, state: 'running', encoder: null, fallback: false };
   activeExport = job;
   let stagingDirectory;
   const sendProgress = (progress) => {
@@ -288,38 +250,58 @@ async function runExport(project, outputPath, overwrite = false, options = {}) {
     else if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('export:progress', progress);
   };
   try {
-    if (overwrite && !signal) {
-      await encode(makeExportArgs(project, outputPath, true));
-    } else {
-      const existing = await fs.lstat(outputPath).catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      if (existing && !overwrite) throw new Error('The output file already exists. Choose a new path.');
-      stagingDirectory = await fs.mkdtemp(path.join(path.dirname(outputPath), '.cutline-export-'));
-      const stagedVideo = path.join(stagingDirectory, 'output.mp4');
-      await encode(makeExportArgs(project, stagedVideo, false));
-      signal?.throwIfAborted();
-      await fs.copyFile(stagedVideo, outputPath, overwrite ? 0 : fs.constants.COPYFILE_EXCL);
+    const existing = await fs.lstat(outputPath).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (existing && !overwrite) throw new Error('The output file already exists. Choose a new path.');
+    stagingDirectory = await fs.mkdtemp(path.join(path.dirname(outputPath), '.cutline-export-'));
+    const stagedVideo = path.join(stagingDirectory, 'output.mp4');
+    let encoder = await selectEncoder(mode, canvas);
+    signal?.throwIfAborted();
+    job.encoder = encoderInfo(encoder);
+    job.fallback = mode === 'auto' && !encoder.hardware;
+    let args = await makeExportArgs(project, timeline, stagingDirectory, stagedVideo, encoder);
+    try {
+      await encode(args);
+    } catch (error) {
+      if (!encoder.hardware || signal?.aborted) throw error;
+      // Some drivers initialize on the probe but reject real footage. Retry in the same job.
+      await fs.unlink(stagedVideo).catch((unlinkError) => { if (unlinkError.code !== 'ENOENT') throw unlinkError; });
+      encoder = softwareEncoder;
+      job.encoder = encoderInfo(encoder);
+      job.fallback = true;
+      sendProgress(0);
+      args = await makeExportArgs(project, timeline, stagingDirectory, stagedVideo, encoder);
+      await encode(args);
     }
+    signal?.throwIfAborted();
+    if (overwrite) await fs.rename(stagedVideo, outputPath);
+    else await fs.copyFile(stagedVideo, outputPath, fs.constants.COPYFILE_EXCL);
     sendProgress(1);
-    return outputPath;
+    job.state = 'done';
+    return { path: outputPath, encoder: job.encoder, fallback: job.fallback };
+  } catch (error) {
+    job.state = signal?.aborted ? 'canceled' : 'failed';
+    throw error;
   } finally {
+    lastExport = { ...job, active: false };
     activeExport = null;
     if (stagingDirectory) {
-      await fs.unlink(path.join(stagingDirectory, 'output.mp4')).catch(() => {});
+      const temporaryFiles = await fs.readdir(stagingDirectory).catch(() => []);
+      await Promise.all(temporaryFiles.map((file) => fs.unlink(path.join(stagingDirectory, file)).catch(() => {})));
       await fs.rmdir(stagingDirectory).catch(() => {});
     }
   }
 
   function encode(args) {
     return new Promise((resolve, reject) => {
-      const child = spawn('ffmpeg', args, { windowsHide: true, signal });
+      const child = spawn('ffmpeg', args, { cwd: stagingDirectory, windowsHide: true, signal });
       let errorText = '';
       child.stderr.on('data', (chunk) => {
         errorText = (errorText + chunk.toString()).slice(-4000);
         const match = [...errorText.matchAll(/out_time_us=(\d+)/g)].at(-1);
-        if (match) sendProgress(Math.min(0.99, Number(match[1]) / 1_000_000 / total));
+        if (match) sendProgress(Math.min(0.99, Number(match[1]) / 1_000_000 / timeline.duration));
       });
       child.on('error', reject);
       child.on('close', (code) => {
@@ -350,6 +332,7 @@ ipcMain.handle('auto-edit:start', async (_event, project, exportAfter) => {
   };
   try {
     let filePath;
+    let exported;
     if (exportAfter === true) {
       const name = (project.name || 'Untitled project').replace(/[<>:"/\\|?*]+/g, '-').slice(0, 80);
       const result = await dialog.showSaveDialog(mainWindow, {
@@ -359,10 +342,6 @@ ipcMain.handle('auto-edit:start', async (_event, project, exportAfter) => {
       });
       if (result.canceled || !result.filePath) return { canceled: true };
       filePath = result.filePath;
-      requireLocalPath(filePath, new Set(['.mp4']));
-      if (project.media.some((media) => path.resolve(media.path).toLowerCase() === path.resolve(filePath).toLowerCase())) {
-        throw new Error('Choose an export file that is different from your source video.');
-      }
     }
     progress({ phase: 'analyzing', progress: 0 });
     const edited = await removePauses(project, {
@@ -373,7 +352,7 @@ ipcMain.handle('auto-edit:start', async (_event, project, exportAfter) => {
     if (filePath) {
       progress({ phase: 'exporting', progress: 0 });
       try {
-        await runExport(edited.project, filePath, true, {
+        exported = await runExport(edited.project, filePath, true, {
           signal: controller.signal,
           onProgress: (value) => progress({ phase: 'exporting', progress: value }),
         });
@@ -382,7 +361,7 @@ ipcMain.handle('auto-edit:start', async (_event, project, exportAfter) => {
         return { ...edited, exportError: error.message };
       }
     }
-    return { ...edited, filePath };
+    return { ...edited, filePath, exported };
   } catch (error) {
     if (controller.signal.aborted) return { canceled: true };
     throw error;
@@ -395,7 +374,46 @@ ipcMain.handle('auto-edit:cancel', () => {
   autoEditJob?.abort();
 });
 
+async function generateCaptions(language) {
+  if (autoEditJob) throw new Error('Wait for automatic editing before generating captions.');
+  const { project } = await sendAutomationCommand('__projectSnapshot', {});
+  return captions.generate(project, language);
+}
+
+ipcMain.handle('captions:status', () => captions.status());
+ipcMain.handle('captions:setup', () => captions.setup());
+ipcMain.handle('captions:generate', () => generateCaptions());
+ipcMain.handle('captions:cancel', () => captions.cancel());
+
+function recordingHandler(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!recording.isEditor(event.sender, event.senderFrame)) throw new Error('Use the Cutline editor to record.');
+    return handler(...args);
+  });
+}
+
+recordingHandler('recording:sources', () => recording.listSources());
+recordingHandler('recording:begin', async (options) => {
+  if (autoEditJob || activeExport) throw new Error('Wait for the current edit or export before starting a recording.');
+  if (!(await confirmMediaTools())) return null;
+  return recording.begin(options);
+});
+recordingHandler('recording:started', (id) => recording.started(id));
+recordingHandler('recording:append', (id, stream, bytes) => recording.append(id, stream, bytes));
+recordingHandler('recording:finish', (id) => recording.finish(id));
+recordingHandler('recording:cancel', (id) => recording.cancel(id));
+
 async function handleAutomationTool(name, args) {
+  if (name === 'recordingStatus') return recording.status();
+  if (name === 'requestRecording' || name === 'stopRecording') {
+    return sendAutomationCommand(name === 'requestRecording' ? '__requestRecording' : '__stopRecording', args);
+  }
+  if (name === 'captionStatus') return captions.status();
+  if (name === 'cancelCaptions') {
+    captions.cancel();
+    return { ok: true };
+  }
+  if (name === 'generateCaptions') return generateCaptions(args.language);
   if (autoEditJob && !['appState', 'state', 'title', 'clips', 'elements', 'getElement', 'getCanvas', 'tracks', 'mediaBin', 'getCapabilities', 'exportStatus'].includes(name)) {
     throw new Error('Wait for the automatic edit in the app to finish.');
   }
@@ -417,16 +435,13 @@ async function handleAutomationTool(name, args) {
     return analyzeMedia(automation.getState()?.project, name, args);
   }
 
-  if (name === 'exportStatus') return activeExport || { active: false, progress: 0, state: 'idle' };
+  if (name === 'exportStatus') return activeExport || lastExport || { active: false, progress: 0, state: 'idle' };
 
   if (name === 'export') {
     const { project } = await sendAutomationCommand('__projectSnapshot', {});
     requireLocalPath(args.path, new Set(['.mp4']));
-    if (project.clips.some((clip) => clip.trackId !== 'video-main')) {
-      throw new Error('AI export currently requires a project with only main-track clips.');
-    }
-    const result = await runExport(project, args.path);
-    return { ok: true, path: result };
+    const result = await runExport(project, args.path, false, { encoder: args.encoder });
+    return { ok: true, ...result };
   }
 
   if (name === 'saveProject') {
@@ -438,7 +453,7 @@ async function handleAutomationTool(name, args) {
       await fs.mkdir(projectsDirectory, { recursive: true });
       filePath = path.join(projectsDirectory, `${safeName.slice(0, 64) || 'Untitled project'}-${crypto.randomUUID()}.cutline`);
     }
-    await fs.writeFile(filePath, JSON.stringify({ schemaVersion: 1, project: snapshot.project }, null, 2), 'utf8');
+    await saveProjectFile(filePath, snapshot.project);
     await sendAutomationCommand('__projectSaved', { filePath, snapshot: JSON.stringify(snapshot.project) });
     return { ok: true, path: filePath };
   }
@@ -472,6 +487,16 @@ app.whenReady().then(() => {
     const range = request.headers.get('range');
     return net.fetch(pathToFileURL(filePath).toString(), range ? { headers: { Range: range } } : {});
   });
+  recording = createRecordingService({ app, desktopCapturer, inspectMedia, allowMedia: (file) => readableMedia.add(file) });
+  captions = createCaptionsService({
+    folder: app.getPath('userData'),
+    fetch: (url, options) => net.fetch(url, options),
+    allowMedia: (mediaPath) => readableMedia.has(mediaPath),
+    onState: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('captions:state', state);
+    },
+    apply: (result) => sendAutomationCommand('__applyCaptions', result),
+  });
   automation = createAutomationService({
     configPath: path.join(app.getPath('userData'), 'automation.json'),
     onToolCall: handleAutomationTool,
@@ -488,5 +513,6 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  captions?.cancel();
   automation?.stop();
 });

@@ -111,4 +111,20 @@ async function analyzeMedia(project, name, args) {
   return { id: args.id, timeBasis, window, pauses };
 }
 
-module.exports = { analyzeMedia };
+async function audioPeaks(filePath, duration) {
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 86400) return [];
+  const rate = 8000;
+  const samples = Math.max(1, Math.ceil(duration * rate / 480));
+  const { stdout } = await runFfmpeg([
+    '-loglevel', 'error', '-protocol_whitelist', 'file,pipe', '-i', filePath,
+    '-t', String(duration), '-vn', '-map', '0:a:0',
+    '-af', 'aresample=' + rate + ',aformat=channel_layouts=mono,asetnsamples=n=' + samples +
+      ':p=0,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,' +
+      'ametadata=print:key=lavfi.astats.Overall.Peak_level:file=-',
+    '-f', 'null', '-',
+  ]);
+  return Array.from(stdout.toString('utf8').matchAll(/lavfi\.astats\.Overall\.Peak_level=(-?[\d.]+|-inf)/g),
+    (match) => Math.min(1, match[1] === '-inf' ? 0 : 10 ** (Number(match[1]) / 20)));
+}
+
+module.exports = { analyzeMedia, audioPeaks };

@@ -3,6 +3,8 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  Circle,
+  SlidersHorizontal,
   Copy,
   Download,
   Film,
@@ -21,6 +23,7 @@ import {
   Search,
   PanelTop,
   Trash2,
+  Type,
   Undo2,
   WandSparkles,
   Volume2,
@@ -31,16 +34,29 @@ import {
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { applyCutPlan, createCutPlan } from './cut-plan.js';
+import { CompositionPreview } from './composition-preview.jsx';
+import { ClipEffects } from './clip-effects.jsx';
+import { GradeControls } from './grade-controls.jsx';
+import { RecordingDialog, RecordingStatus, useRecording } from './recording.jsx';
+import { normalizeGrade } from '../electron/color-grade.mjs';
+import { setTransformKeyframe, setTransition, transitionForClip } from '../electron/timeline-effects.mjs';
+import { TimelineWaveform } from './timeline-waveform.jsx';
 import { PanelDivider, useWorkspaceLayout } from './workspace-layout.jsx';
 
 const desktopBridge = window.cutline ?? {
   openMedia: async () => [],
+  readPeaks: async () => [],
   openProject: async () => null,
   saveProject: async () => null,
   exportVideo: async () => null,
   runAutoEdit: async () => { throw new Error('Open the Windows app to run automatic editing.'); },
   cancelAutoEdit: async () => {},
   onAutoEditProgress: () => () => {},
+  getCaptionStatus: async () => ({ phase: 'idle', ready: false }),
+  setupCaptions: async () => {},
+  generateCaptions: async () => {},
+  cancelCaptions: async () => {},
+  onCaptionStatus: () => () => {},
   mediaUrl: (path) => path,
   onExportProgress: () => () => {},
   getAutomationStatus: async () => ({ available: false, enabled: false, toolCount: 0 }),
@@ -167,6 +183,7 @@ function splitClipAtTimes(project, clipId, requestedTimes) {
       sourceStart: roundTime(sourceStart),
       sourceEnd: roundTime(sourceStart + pieceDuration),
       name: pieces.length === 0 ? target.name : `${target.name} cut ${pieces.length + 1}`,
+      ...(pieces.length && target.transitionIn ? { transitionIn: null } : {}),
     });
     pieceStart = splitTime;
     sourceStart += pieceDuration;
@@ -265,14 +282,20 @@ function App() {
   const [draggedClip, setDraggedClip] = useState(null);
   const clipDrag = useRef(null);
   const suppressClipClick = useRef(null);
+  const rulerPointer = useRef(null);
   const [search, setSearch] = useState('');
   const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [exportResult, setExportResult] = useState(null);
+  const [gradeDraft, setGradeDraft] = useState(null);
   const [exportProgress, setExportProgress] = useState(0);
   const [projectFile, setProjectFile] = useState(null);
   const [savedProject, setSavedProject] = useState(null);
   const [error, setError] = useState(null);
   const [autoEdit, setAutoEdit] = useState({ phase: 'idle' });
+  const [captionState, setCaptionState] = useState({ phase: 'idle', ready: false });
+  const [captionActionPending, setCaptionActionPending] = useState(false);
+  const captionBusy = captionActionPending || ['setup', 'transcribing'].includes(captionState.phase);
   const autoEditRunning = useRef(false);
   const [automationStatus, setAutomationStatus] = useState({ available: false, enabled: false, toolCount: 0 });
   const [automationOpen, setAutomationOpen] = useState(false);
@@ -282,13 +305,14 @@ function App() {
   const [cutPlan, setCutPlan] = useState(null);
   const cutPlanBase = useRef(null);
   const automationDialog = useRef(null);
-  const videoRef = useRef(null);
-  const pendingPlayback = useRef(null);
+  const playbackTime = useRef(0);
+  const [sourcePreview, setSourcePreview] = useState(false);
   const layout = useWorkspaceLayout();
   const workspaceButton = useRef(null);
   const autoBusy = ['choosing', 'analyzing', 'exporting', 'canceling'].includes(autoEdit.phase);
   const hasVideo = project.clips.some((clip) => clip.trackId === 'video-main');
-  const canAutoEdit = hasVideo && !autoBusy && !isImporting && !isExporting;
+  const layeredEdit = project.clips.some((clip) => clip.trackId !== 'video-main');
+  const canAutoEdit = hasVideo && !layeredEdit && !autoBusy && !captionBusy && !isImporting && !isExporting;
 
   const selectedClip = project.clips.find((clip) => clip.id === selectedClipId) ?? null;
   const selectedMedia = project.media.find((media) => media.id === selectedMediaId) ?? null;
@@ -296,6 +320,7 @@ function App() {
     ? project.media.find((media) => media.id === selectedClip.mediaId) ?? null
     : null;
   const activeMedia = selectedClipMedia ?? selectedMedia;
+  const previewTime = Math.min(playhead, project.duration);
   const filteredMedia = project.media.filter((media) => media.name.toLowerCase().includes(search.toLowerCase()));
   const pixelsPerSecond = 52 * zoom;
   const timelineSeconds = Math.max(12, Math.ceil(project.duration + 2));
@@ -321,6 +346,10 @@ function App() {
     'Bearer <your token>',
   );
   const hasStalePlan = cutPlan?.status === 'pending' && cutPlanBase.current !== project;
+  useEffect(() => {
+    setGradeDraft(null);
+  }, [selectedClipId, project]);
+
   const closeCompactPanel = () => {
     if (layout.compactPanel) layout.togglePanel(layout.compactPanel);
     workspaceButton.current?.focus();
@@ -331,7 +360,7 @@ function App() {
     if (apply) {
       if (hasStalePlan) return;
       commit(applyCutPlan(project, cutPlan));
-      videoRef.current?.pause();
+      setIsPlaying(false);
       setSelectedClipId(cutPlan.clipId);
       setPlayhead(project.clips.find((clip) => clip.id === cutPlan.clipId).start);
     }
@@ -340,7 +369,7 @@ function App() {
   };
 
   const addMediaToTimeline = useCallback(
-    (mediaItems) => {
+    (mediaItems, recordingMode) => {
       if (!mediaItems.length) return;
       commit((current) => {
         let videoCursor = current.clips
@@ -350,30 +379,43 @@ function App() {
           .filter((clip) => clip.trackId === 'audio-1')
           .reduce((maximum, clip) => Math.max(maximum, clipEnd(clip)), 0);
         const newClips = [];
-        for (const media of mediaItems) {
-          const trackId = media.hasVideo ? 'video-main' : media.hasAudio ? 'audio-1' : null;
+        const recordingStart = videoCursor;
+        for (const [index, media] of mediaItems.entries()) {
+          const cameraOverlay = recordingMode === 'screen-webcam' && index === 1;
+          const trackId = cameraOverlay ? 'overlay-1' : media.hasVideo ? 'video-main' : media.hasAudio ? 'audio-1' : null;
           if (!trackId) continue;
-          const cursor = trackId === 'video-main' ? videoCursor : audioCursor;
+          const cursor = cameraOverlay ? recordingStart : trackId === 'video-main' ? videoCursor : audioCursor;
           const clip = {
             id: crypto.randomUUID(),
             mediaId: media.id,
             trackId,
             start: roundTime(cursor),
             sourceStart: 0,
-            sourceEnd: roundTime(media.duration),
+            sourceEnd: roundTime(cameraOverlay ? Math.min(media.duration, mediaItems[0].duration) : media.duration),
             name: media.name.replace(/\.[^.]+$/, ''),
           };
           newClips.push(clip);
           if (trackId === 'video-main') videoCursor += media.duration;
-          else audioCursor += media.duration;
+          else if (!cameraOverlay) audioCursor += media.duration;
         }
-        return { ...current, media: [...current.media, ...mediaItems], clips: [...current.clips, ...newClips] };
+        const canvas = recordingMode && recordingStart === 0 && mediaItems[0].width >= mediaItems[0].height
+          ? canvasForAspect('16:9', current.canvas.frameRate) : current.canvas;
+        return { ...current, canvas, media: [...current.media, ...mediaItems], clips: [...current.clips, ...newClips] };
       });
+      setIsPlaying(false);
+      setSourcePreview(false);
       setSelectedMediaId(mediaItems[0].id);
       setSelectedClipId(null);
     },
     [commit],
   );
+
+  const recording = useRecording(
+    desktopBridge,
+    ({ media, mode }) => addMediaToTimeline(media, mode),
+    (message) => setError(message.replace(/^Error invoking remote method '[^']+': Error: /, '')),
+  );
+  const captureBusy = recording.phase !== 'idle';
 
   const importMedia = useCallback(async () => {
     setIsImporting(true);
@@ -389,22 +431,26 @@ function App() {
 
   const seekTimeline = useCallback((time) => {
     const position = roundTime(Math.max(0, Math.min(project.duration, time)));
-    const clip = project.clips.find((item) =>
-      item.trackId === 'video-main' && position >= item.start &&
-      (position < roundTime(clipEnd(item)) || position === project.duration && position === roundTime(clipEnd(item))),
-    );
-    pendingPlayback.current = null;
-    videoRef.current?.pause();
+    const contains = (item) => position >= item.start &&
+      (position < roundTime(clipEnd(item)) || position === project.duration && position === roundTime(clipEnd(item)));
+    const clip = selectedClip && contains(selectedClip) ? selectedClip :
+      project.clips.find((item) => item.trackId === 'video-main' && contains(item));
+    setIsPlaying(false);
+    setSourcePreview(false);
     setSelectedClipId(clip?.id ?? null);
     setSelectedMediaId(clip?.mediaId ?? null);
     setPlayhead(position);
-  }, [project.clips, project.duration]);
+  }, [project.clips, project.duration, selectedClip]);
+
+  const scrubRuler = (event) => {
+    const position = event.clientX - event.currentTarget.getBoundingClientRect().left;
+    seekTimeline(position / pixelsPerSecond);
+  };
 
   const canSplit = Boolean(selectedClip && playhead > selectedClip.start + 0.04 && playhead < clipEnd(selectedClip) - 0.04);
   const splitAtPlayhead = useCallback(() => {
     if (!canSplit || !selectedClip) return;
-    pendingPlayback.current = null;
-    videoRef.current?.pause();
+    setIsPlaying(false);
     const result = splitClipAtTimes(project, selectedClip.id, [playhead]);
     commit(result.project);
     setSelectedClipId(result.pieces[1].id);
@@ -414,8 +460,13 @@ function App() {
     if (event.button !== 0 || !event.isPrimary) return;
     suppressClipClick.current = null;
     const neighbors = project.clips.filter((item) => item.trackId === clip.trackId && item.id !== clip.id);
+    const scroll = event.currentTarget.closest('.timeline-scroll');
     clipDrag.current = {
       clip,
+      scroll,
+      scrollOrigin: scroll.scrollLeft,
+      clientX: event.clientX,
+      frame: null,
       pointer: event.pointerId,
       origin: event.clientX,
       start: clip.start,
@@ -427,12 +478,8 @@ function App() {
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
-  const moveClipDrag = (event) => {
-    const drag = clipDrag.current;
-    if (!drag || drag.pointer !== event.pointerId) return;
-    const delta = event.clientX - drag.origin;
-    if (!drag.moved && Math.abs(delta) < 5) return;
-    drag.moved = true;
+  const positionClipDrag = (drag) => {
+    const delta = drag.clientX - drag.origin + drag.scroll.scrollLeft - drag.scrollOrigin;
     let start = Math.min(drag.max, Math.max(drag.min, drag.clip.start + delta / pixelsPerSecond));
     if (snap) {
       const anchors = [drag.min, drag.max, playhead, playhead - clipDuration(drag.clip)];
@@ -444,20 +491,48 @@ function App() {
     setDraggedClip({ id: drag.clip.id, start: drag.start });
   };
 
+  const scrollClipDrag = (drag) => {
+    const bounds = drag.scroll.getBoundingClientRect();
+    const edge = 38;
+    const left = bounds.left + edge;
+    const right = bounds.right - edge;
+    const step = drag.clientX < left ? -Math.min(22, (left - drag.clientX) / 2) :
+      drag.clientX > right ? Math.min(22, (drag.clientX - right) / 2) : 0;
+    const previous = drag.scroll.scrollLeft;
+    if (step) drag.scroll.scrollLeft += step;
+    if (drag.scroll.scrollLeft !== previous) {
+      positionClipDrag(drag);
+      drag.frame = requestAnimationFrame(() => scrollClipDrag(drag));
+    } else {
+      drag.frame = null;
+    }
+  };
+
+  const moveClipDrag = (event) => {
+    const drag = clipDrag.current;
+    if (!drag || drag.pointer !== event.pointerId) return;
+    drag.clientX = event.clientX;
+    if (!drag.moved && Math.abs(drag.clientX - drag.origin) < 5) return;
+    drag.moved = true;
+    positionClipDrag(drag);
+    if (drag.frame === null) drag.frame = requestAnimationFrame(() => scrollClipDrag(drag));
+  };
+
   const finishClipDrag = (event, apply) => {
     const drag = clipDrag.current;
     if (!drag || drag.pointer !== event.pointerId) return;
     clipDrag.current = null;
+    if (drag.frame !== null) cancelAnimationFrame(drag.frame);
     if (!drag.moved) return;
     setDraggedClip(null);
     suppressClipClick.current = drag.clip.id;
     if (!apply || drag.start === drag.clip.start) return;
-    pendingPlayback.current = null;
-    videoRef.current?.pause();
+    setIsPlaying(false);
     commit((current) => ({
       ...current,
       clips: current.clips.map((item) => item.id === drag.clip.id ? { ...item, start: drag.start } : item),
     }));
+    setSourcePreview(false);
     setSelectedClipId(drag.clip.id);
     setSelectedMediaId(drag.clip.mediaId ?? null);
     setPlayhead(drag.start);
@@ -479,6 +554,41 @@ function App() {
     },
     [commit, selectedClipId],
   );
+
+  const patchClipEffects = useCallback((clip, name, args) => {
+    let update;
+    if (name === 'setTransition') {
+      update = { transitionIn: setTransition(clip, args.type, args.duration ?? 0.5, project.canvas.frameRate) };
+    } else {
+      const media = project.media.find((item) => item.id === clip.mediaId);
+      if (!media?.hasVideo || !['video-main', 'overlay-1'].includes(clip.trackId)) {
+        throw new Error('Choose a Video or picture overlay clip to animate.');
+      }
+      if (name === 'setColorGrade') {
+        update = { grade: normalizeGrade({ ...clip.grade, ...args }) };
+      } else if (name === 'removeTransformKeyframe') {
+        const sourceTime = roundTime(clip.sourceStart + args.time - clip.start);
+        update = { keyframes: (clip.keyframes ?? []).filter((key) => key.time !== sourceTime) };
+      } else {
+        update = { keyframes: setTransformKeyframe(clip, args.time, args) };
+      }
+    }
+    commit((current) => ({
+      ...current,
+      clips: current.clips.map((item) => item.id === clip.id ? { ...item, ...update } : item),
+    }));
+    return { ok: true, id: clip.id, ...update };
+  }, [commit, project.canvas.frameRate, project.media]);
+
+  const updateEffects = (name, args) => {
+    try {
+      setError(null);
+      patchClipEffects(selectedClip, name, args);
+      if (name === 'setColorGrade') setGradeDraft(null);
+    } catch (effectError) {
+      setError(effectError.message);
+    }
+  };
 
   const nudgeClip = useCallback(
     (delta) => {
@@ -506,55 +616,81 @@ function App() {
   );
 
   const togglePlayback = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video || !selectedClip || !selectedClipMedia?.hasVideo) return false;
-    if (video.paused) {
-      const localTime = playhead >= clipEnd(selectedClip) - 0.02 ? 0 : Math.max(0, playhead - selectedClip.start);
-      video.currentTime = Math.min(selectedClip.sourceEnd - 0.02, selectedClip.sourceStart + localTime);
-      await video.play();
-      setIsPlaying(true);
-      return !video.paused;
-    } else {
-      video.pause();
+    if (!project.duration) return false;
+    if (isPlaying) {
       setIsPlaying(false);
       return false;
     }
-  }, [playhead, selectedClip, selectedClipMedia]);
-
-  const resumeNextClip = useCallback(() => {
-    const video = videoRef.current;
-    const queued = pendingPlayback.current;
-    if (!video || video.readyState < 1 || !queued || selectedClipId !== queued.id) return;
-    pendingPlayback.current = null;
-    video.currentTime = queued.sourceStart;
-    video.play().catch(() => setIsPlaying(false));
-  }, [selectedClipId]);
+    playbackTime.current = playhead >= project.duration - 0.001 ? 0 : playhead;
+    setSourcePreview(false);
+    setPlayhead(playbackTime.current);
+    setIsPlaying(true);
+    return true;
+  }, [isPlaying, playhead, project.duration]);
 
   useEffect(() => {
-    resumeNextClip();
-  }, [resumeNextClip]);
+    if (!isPlaying) return;
+    const startedAt = performance.now() - playbackTime.current * 1000;
+    let frame;
+    let nextDraw = 0;
+    const tick = (now) => {
+      const time = Math.min(project.duration, (now - startedAt) / 1000);
+      playbackTime.current = time;
+      if (now >= nextDraw || time === project.duration) {
+        setPlayhead(roundTime(time));
+        nextDraw = now + 1000 / 30 - 1;
+      }
+      if (time < project.duration) frame = requestAnimationFrame(tick);
+      else setIsPlaying(false);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [isPlaying, project.duration]);
 
-  const advancePlayback = (video) => {
-    if (!selectedClip || pendingPlayback.current || (video.paused && !video.ended)) return;
-    const end = clipEnd(selectedClip);
-    const timelineTime = selectedClip.start + (video.currentTime - selectedClip.sourceStart);
-    if (timelineTime < end - 0.03 && !video.ended) {
-      setPlayhead(roundTime(Math.max(selectedClip.start, timelineTime)));
-      return;
-    }
-    const next = project.clips.find((clip) => clip.id !== selectedClip.id && clip.trackId === 'video-main' &&
-      Math.abs(clip.start - end) <= 0.003 && clipEnd(clip) > end + 0.003);
-    if (next && (video.ended || !video.paused) && !autoEditRunning.current) {
-      pendingPlayback.current = next;
-      video.pause();
-      setSelectedClipId(next.id);
-      setSelectedMediaId(next.mediaId);
-      setPlayhead(next.start);
-    } else if (!video.paused || video.ended) {
-      video.pause();
-      setIsPlaying(false);
-      setPlayhead(end);
-    }
+  const insertClip = useCallback((clip) => {
+    setIsPlaying(false);
+    setSourcePreview(false);
+    commit((current) => ({ ...current, clips: [...current.clips, clip] }));
+    setSelectedClipId(clip.id);
+    setSelectedMediaId(clip.mediaId);
+    setPlayhead(clip.start);
+    return clip;
+  }, [commit]);
+
+  const addTimedText = useCallback(({ text, start, duration, layout: textLayout = 'caption' }) => {
+    const content = text.trim();
+    if (!content) throw new Error('Enter text for the title or caption.');
+    return insertClip({
+      id: crypto.randomUUID(),
+      mediaId: null,
+      trackId: textLayout === 'title' ? 'overlay-1' : 'captions',
+      kind: 'text',
+      name: content.split('\n')[0],
+      text: content,
+      start: roundTime(start),
+      sourceStart: 0,
+      sourceEnd: roundTime(duration),
+    });
+  }, [insertClip]);
+
+  const addPictureOverlay = useCallback((media, { start, duration = media.duration, position = 'bottom-right' }) => {
+    if (!media.hasVideo) throw new Error('Choose a video or image for the picture overlay.');
+    if (!media.isImage && duration > media.duration) throw new Error('The overlay cannot be longer than the source clip.');
+    return insertClip({
+      id: crypto.randomUUID(),
+      mediaId: media.id,
+      trackId: 'overlay-1',
+      name: media.name.replace(/\.[^.]+$/, ''),
+      start: roundTime(start),
+      sourceStart: 0,
+      sourceEnd: roundTime(duration),
+      overlayPosition: position,
+    });
+  }, [insertClip]);
+
+  const insertCaption = () => {
+    addTimedText({ text: 'New caption', start: playhead >= project.duration ? Math.max(0, project.duration - 3) : playhead, duration: 3 });
+    if (!layout.showInspector) layout.togglePanel('inspector');
   };
 
   const saveProject = useCallback(async () => {
@@ -575,9 +711,9 @@ function App() {
     try {
       const result = await desktopBridge.openProject();
       if (!result) return;
-      videoRef.current?.pause();
-      pendingPlayback.current = null;
-      setSavedProject(replace(result.project));
+      setIsPlaying(false);
+      setSourcePreview(false);
+      setSavedProject(replace(withDuration(result.project)));
       setProjectFile(result.filePath);
       setSelectedClipId(result.project.clips?.[0]?.id ?? null);
       setSelectedMediaId(result.project.media?.[0]?.id ?? null);
@@ -591,8 +727,9 @@ function App() {
     setError(null);
     setIsExporting(true);
     setExportProgress(0);
+    setExportResult(null);
     try {
-      await desktopBridge.exportVideo(project);
+      setExportResult(await desktopBridge.exportVideo(project));
     } catch (exportError) {
       setError(exportError.message || 'The video could not be exported.');
     } finally {
@@ -603,8 +740,9 @@ function App() {
   const runAutoEdit = async (exportAfter) => {
     if (autoEditRunning.current || !canAutoEdit) return;
     autoEditRunning.current = true;
-    pendingPlayback.current = null;
-    videoRef.current?.pause();
+    setExportResult(null);
+    setIsPlaying(false);
+    setCaptionState((state) => ({ ...state, phase: 'idle', progress: 0, message: undefined }));
     setError(null);
     setAutoEdit({ phase: exportAfter ? 'choosing' : 'analyzing', progress: 0 });
     try {
@@ -642,6 +780,36 @@ function App() {
       setError(cancelError.message);
     }
   };
+
+  useEffect(() => {
+    const release = desktopBridge.onCaptionStatus((status) => {
+      if (status.phase === 'setup' || status.phase === 'transcribing') setExportResult(null);
+      setCaptionState(status);
+    });
+    desktopBridge.getCaptionStatus().then(setCaptionState).catch(() => {});
+    return release;
+  }, []);
+
+  const startCaptions = async () => {
+    setExportResult(null);
+    setError(null);
+    setCaptionActionPending(true);
+    try {
+      if (captionState.ready) await desktopBridge.generateCaptions();
+      else await desktopBridge.setupCaptions();
+    } catch (captionError) {
+      setError(captionError.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
+    } finally {
+      setCaptionActionPending(false);
+    }
+  };
+
+  let captionFeedback = captionState.message ?? '';
+  if (captionState.phase === 'setup') captionFeedback = 'Downloading offline caption files…';
+  if (captionState.phase === 'transcribing') captionFeedback = captionState.progress
+    ? 'Transcribing speech… ' + Math.floor(captionState.progress * 100) + '%'
+    : 'Preparing audio for local transcription…';
+  if (captionState.phase === 'canceled') captionFeedback = 'Caption job canceled.';
 
   const stats = autoEdit.stats;
   let autoEditStatus = '';
@@ -694,6 +862,7 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!automationStatus.enabled) return;
     desktopBridge.syncAutomationState({
       app: { screen: 'editor', automationEnabled: automationStatus.enabled },
       project,
@@ -734,13 +903,20 @@ function App() {
     try {
       let value;
       if (name === 'play' || name === 'togglePlayback') {
-        if (!selectedClipMedia?.hasVideo || !videoRef.current) throw new Error('Select a video clip before playing.');
-        const playing = name === 'play' && !videoRef.current.paused ? true : await togglePlayback();
+        if (!project.duration) throw new Error('Add a clip to the timeline before playing.');
+        const playing = name === 'play' && isPlaying ? true : await togglePlayback();
         desktopBridge.respondAutomationCommand({ id, ok: true, value: { ok: true, playing } });
         return;
       }
       flushSync(() => {
       switch (name) {
+        case '__requestRecording':
+          if (!window.cutline || autoBusy || isExporting) throw new Error('Wait for the current job before setting up recording.');
+          value = recording.configure(args);
+          break;
+        case '__stopRecording':
+          value = recording.stop();
+          break;
         case '__addMedia':
           addMediaToTimeline([args.media]);
           value = { ok: true, mediaId: args.media.id, addedToTimeline: true };
@@ -750,6 +926,25 @@ function App() {
           setSelectedMediaId(args.media.id);
           value = { ok: true, mediaId: args.media.id, addedToTimeline: false };
           break;
+        case '__applyCaptions': {
+          if (JSON.stringify(project) !== args.snapshot) {
+            throw new Error('The project changed during transcription. Generate captions again from the current timeline.');
+          }
+          const manual = project.clips.filter((clip) => clip.trackId === 'captions' && !clip.generatedCaption);
+          const generated = args.cues.filter(({ start, end }) => !manual.some((clip) => clip.start < end && clipEnd(clip) > start))
+            .map(({ start, end, text }) => ({
+              id: crypto.randomUUID(), mediaId: null, trackId: 'captions', kind: 'text',
+              name: text, text, start: roundTime(start), sourceStart: 0, sourceEnd: roundTime(end - start),
+              generatedCaption: true,
+            }));
+          if (generated.length) {
+            commit((current) => ({ ...current,
+              clips: [...current.clips.filter((clip) => !clip.generatedCaption), ...generated],
+            }));
+          }
+          value = { count: generated.length };
+          break;
+        }
         case '__projectSaved':
           setProjectFile(args.filePath);
           if (JSON.stringify(project) === args.snapshot) setSavedProject(project);
@@ -838,7 +1033,9 @@ function App() {
             timeUnit: 'seconds',
             coordinateSystem: 'normalized canvas coordinates, origin top-left',
             workflow: ['inspect imported media', 'propose a cut plan', 'review and apply in the app', 'inspect and export'],
-            limitations: ['main-track-only compositor', 'no transcription or subject tracking yet', 'no Instagram publishing'],
+            recording: ['screen', 'webcam', 'screen-webcam'],
+            encoding: ['auto', 'cpu'],
+            limitations: ['recording requires approval in Cutline', 'no subject tracking yet', 'caption setup is completed in the editor', 'no Instagram publishing'],
           };
           break;
         case 'proposeCutPlan': {
@@ -853,9 +1050,43 @@ function App() {
         case 'getCutPlan':
           value = cutPlan ? { ...cutPlan, status: hasStalePlan ? 'stale' : cutPlan.status } : { status: 'none' };
           break;
+        case 'addText': {
+          const clip = addTimedText(args);
+          value = { ok: true, clip: elementView(clip) };
+          break;
+        }
+        case 'addOverlay': {
+          const media = project.media.find((item) => item.id === args.mediaId);
+          if (!media) throw new Error('Import the picture or video to the media bin first.');
+          const clip = addPictureOverlay(media, args);
+          value = { ok: true, clip: elementView(clip) };
+          break;
+        }
+        case 'setTransition':
+        case 'setColorGrade':
+        case 'setTransformKeyframe':
+        case 'removeTransformKeyframe':
+          value = patchClipEffects(findElement(args.id), name, args);
+          if (name === 'setColorGrade') setGradeDraft(null);
+          break;
+        case 'setClipVolume': {
+          const element = findElement(args.id);
+          const media = project.media.find((item) => item.id === element.mediaId);
+          if (!media?.hasAudio || !['video-main', 'audio-1'].includes(element.trackId)) {
+            throw new Error('Select a Video or Audio clip with an audio stream.');
+          }
+          const volume = args.percent / 100;
+          commit((current) => ({
+            ...current, clips: current.clips.map((clip) => clip.id === element.id ? { ...clip, volume } : clip),
+          }));
+          value = { ok: true, id: element.id, percent: args.percent };
+          break;
+        }
         case 'selectById': {
           if (args.addToSelection) throw new Error('Multi-selection is not supported yet.');
           const element = findElement(args.id);
+          setIsPlaying(false);
+          setSourcePreview(false);
           setSelectedClipId(element.id);
           setSelectedMediaId(element.mediaId || null);
           setPlayhead(element.start);
@@ -952,7 +1183,6 @@ function App() {
           value = { ok: true };
           break;
         case 'pause':
-          videoRef.current?.pause();
           setIsPlaying(false);
           value = { ok: true, playing: false };
           break;
@@ -997,16 +1227,7 @@ function App() {
     } catch (commandError) {
       desktopBridge.respondAutomationCommand({ id, ok: false, error: commandError.message || String(commandError) });
     }
-  }), [addMediaToTimeline, automationStatus.enabled, automationStatus.toolCount, canUndo, commit, cutPlan, hasStalePlan, isPlaying, playhead, project, projectFile, redo, removeSelectedClip, replace, seekTimeline, selectedClipId, selectedClipMedia, togglePlayback, undo, zoom]);
-
-  const syncPreviewTime = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || video.readyState < 1 || !video.paused || pendingPlayback.current || !selectedClip || !selectedClipMedia) return;
-    const nextTime = Math.min(selectedClip.sourceEnd - 0.01, selectedClip.sourceStart + Math.max(0, playhead - selectedClip.start));
-    if (Math.abs(video.currentTime - nextTime) > 0.002) video.currentTime = Math.max(0, nextTime);
-  }, [playhead, selectedClip, selectedClipMedia]);
-
-  useEffect(() => { syncPreviewTime(); }, [syncPreviewTime]);
+  }), [addMediaToTimeline, addPictureOverlay, addTimedText, autoBusy, isExporting, recording, automationStatus.enabled, automationStatus.toolCount, canUndo, commit, cutPlan, hasStalePlan, isPlaying, patchClipEffects, playhead, project, projectFile, redo, removeSelectedClip, replace, seekTimeline, selectedClipId, selectedClipMedia, togglePlayback, undo, zoom]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -1045,6 +1266,7 @@ function App() {
       <a className="skip-link" href="#editor-workbench">
         Skip to editor
       </a>
+      <RecordingDialog recording={recording} />
       <header className="topbar">
         <div className="brand" aria-label="Cutline home">
           <span className="brand-mark" aria-hidden="true" />
@@ -1066,7 +1288,7 @@ function App() {
           <IconButton label="Workspace layout" ref={workspaceButton} popoverTarget="workspace-layout-menu">
             <PanelTop size={17} aria-hidden="true" />
           </IconButton>
-          <IconButton label="Open project" onClick={openProject} disabled={autoBusy}>
+          <IconButton label="Open project" onClick={openProject} disabled={autoBusy || captureBusy}>
             <FolderOpen size={17} />
           </IconButton>
           <IconButton label="Save project" onClick={saveProject} disabled={autoBusy}>
@@ -1090,11 +1312,29 @@ function App() {
           <IconButton label="Redo" onClick={redo} disabled={!canRedo || autoBusy}>
             <Redo2 size={17} />
           </IconButton>
+          <IconButton label="Record screen or webcam" onClick={() => recording.configure()} disabled={!window.cutline || autoBusy || isExporting || captureBusy}>
+            <Circle size={16} aria-hidden="true" />
+          </IconButton>
+          <IconButton label="Export settings" popoverTarget="export-settings" disabled={isExporting || autoBusy}>
+            <SlidersHorizontal size={16} aria-hidden="true" />
+          </IconButton>
+          <div id="export-settings" className="export-settings" popover="auto">
+            <label className="clip-field">
+              <span>MP4 encoding</span>
+              <select value={project.exportEncoder ?? 'auto'} onChange={(event) => {
+                const exportEncoder = event.target.value;
+                commit((current) => ({ ...current, exportEncoder }));
+              }}>
+                <option value="auto">Automatic (GPU when available)</option>
+                <option value="cpu">CPU (x264)</option>
+              </select>
+            </label>
+          </div>
           <button
             className="primary-button export-button"
             type="button"
             onClick={exportVideo}
-            disabled={!hasVideo || isExporting || autoBusy}
+            disabled={!hasVideo || isExporting || autoBusy || captureBusy}
             aria-busy={isExporting}
           >
             <Download size={17} />
@@ -1102,6 +1342,7 @@ function App() {
           </button>
         </div>
       </header>
+      <RecordingStatus recording={recording} />
 
       <section className="workspace-menu" id="workspace-layout-menu" popover="auto" aria-label="Workspace layout">
         <div className="workspace-menu-heading">
@@ -1300,12 +1541,15 @@ function App() {
                     type="button"
                     aria-pressed={selectedMediaId === media.id}
                     onClick={() => {
+                      setIsPlaying(false);
+                      setSourcePreview(media.hasVideo);
                       setSelectedMediaId(media.id);
                       setSelectedClipId(null);
                     }}
                   >
                     <span className="media-thumb" aria-hidden="true">
-                      <Film size={20} strokeWidth={1.4} />
+                      {media.isImage ? <img src={desktopBridge.mediaUrl(media.path)} alt="" loading="lazy" /> :
+                        media.hasVideo ? <Film size={20} strokeWidth={1.4} /> : <Volume2 size={20} strokeWidth={1.4} />}
                     </span>
                     <span className="media-copy">
                       <strong>{media.name}</strong>
@@ -1342,27 +1586,16 @@ function App() {
           </div>
 
           <div className="viewer-stage">
-            {activeMedia?.hasVideo ? (
-              <div className="canvas" style={{
-                aspectRatio: `${project.canvas.width} / ${project.canvas.height}`,
-                '--canvas-ratio': project.canvas.width / project.canvas.height,
-              }}>
-                <video
-                  ref={videoRef}
-                  src={desktopBridge.mediaUrl(activeMedia.path)}
-                  preload="metadata"
-                  playsInline
-                  onLoadedMetadata={() => {
-                    if (pendingPlayback.current) resumeNextClip();
-                    else syncPreviewTime();
-                  }}
-                  onTimeUpdate={(event) => advancePlayback(event.currentTarget)}
-                  onEnded={(event) => advancePlayback(event.currentTarget)}
-                  onPause={() => setIsPlaying(false)}
-                  onPlay={() => setIsPlaying(true)}
-                  onError={() => setError('The preview cannot decode this file. Try H.264 video in an MP4 container.')}
-                />
-              </div>
+            {project.clips.length || (sourcePreview && selectedMedia?.hasVideo) ? (
+              <CompositionPreview
+                project={project}
+                playhead={previewTime}
+                playing={isPlaying}
+                source={sourcePreview ? selectedMedia : null}
+                gradeDraft={gradeDraft?.id === selectedClipId ? gradeDraft : null}
+                mediaUrl={desktopBridge.mediaUrl}
+                onError={() => setError('The preview cannot decode this file. Try H.264 video in an MP4 container.')}
+              />
             ) : (
                 <div className="canvas-empty">
                   <Film size={34} strokeWidth={1.2} aria-hidden="true" />
@@ -1376,12 +1609,12 @@ function App() {
           </div>
 
           <div className="transport" aria-label="Playback controls">
-            <span className="timecode num">{formatTime(playhead, true)}</span>
+            <span className="timecode num">{formatTime(previewTime, true)}</span>
             <div className="transport-main">
               <IconButton label="Previous frame" disabled={!hasVideo || playhead <= 0} onClick={() => seekTimeline(playhead - 1 / project.canvas.frameRate)}>
                 <ChevronLeft size={18} />
               </IconButton>
-              <IconButton label={isPlaying ? 'Pause' : 'Play'} className="play-button" disabled={!selectedClipMedia?.hasVideo} onClick={() => togglePlayback().catch((error) => setError(error.message))}>
+              <IconButton label={isPlaying ? 'Pause' : 'Play'} className="play-button" disabled={!project.duration} onClick={() => togglePlayback().catch((error) => setError(error.message))}>
                 {isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}
               </IconButton>
               <IconButton label="Next frame" disabled={!hasVideo || playhead >= project.duration} onClick={() => seekTimeline(playhead + 1 / project.canvas.frameRate)}>
@@ -1404,6 +1637,35 @@ function App() {
 
           {selectedClip ? (
             <div className="inspector-content">
+              {selectedClip.kind === 'text' && (
+                <section className="property-section">
+                  <div className="property-heading"><h3>Text</h3></div>
+                  <label className="clip-field">
+                    <span>Layout</span>
+                    <select value={selectedClip.trackId} onChange={(event) => {
+                      const trackId = event.target.value;
+                      updateSelectedClip(() => ({ trackId }));
+                    }}>
+                      <option value="captions">Caption</option>
+                      <option value="overlay-1">Centered title</option>
+                    </select>
+                  </label>
+                  <label className="clip-field">
+                    <span>Text on video</span>
+                    <textarea key={selectedClip.id + (selectedClip.text ?? selectedClip.name)} rows={3} maxLength={160}
+                      defaultValue={selectedClip.text ?? selectedClip.name}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.currentTarget.blur();
+                      }}
+                      onBlur={(event) => {
+                        const text = event.target.value.trim();
+                        if (text !== (selectedClip.text ?? selectedClip.name)) {
+                          updateSelectedClip(() => ({ text, name: text.split('\n')[0] || 'Text', generatedCaption: false }));
+                        }
+                      }} />
+                  </label>
+                </section>
+              )}
               <section className="property-section">
                 <div className="property-heading">
                   <h3>Timing</h3>
@@ -1433,6 +1695,12 @@ function App() {
                 </div>
               </section>
 
+              {selectedClipMedia?.hasVideo && (
+                  <GradeControls key={selectedClip.id + '-grade'} grade={selectedClip.grade}
+                    onPreview={(grade) => setGradeDraft({ id: selectedClip.id, grade })}
+                    onApply={(grade) => updateEffects('setColorGrade', grade)}
+                  />
+              )}
               <section className="property-section">
                 <div className="property-heading">
                   <h3>Position</h3>
@@ -1449,27 +1717,95 @@ function App() {
                 </div>
               </section>
 
-              <section className="property-section">
-                <div className="property-heading">
-                  <h3>Transform</h3>
-                  <span>Fit canvas</span>
-                </div>
-                <dl className="property-list muted-properties">
-                  <div>
-                    <dt>Scale</dt>
-                    <dd>100%</dd>
-                  </div>
-                  <div>
-                    <dt>Rotation</dt>
-                    <dd>0°</dd>
-                  </div>
-                  <div>
-                    <dt>Opacity</dt>
-                    <dd>100%</dd>
-                  </div>
-                </dl>
-              </section>
-
+              {(selectedClip.kind === 'text' || selectedClipMedia?.isImage) && (
+                <section className="property-section">
+                  <label className="clip-field">
+                    <span>Duration (seconds)</span>
+                    <input type="number" min={0.1} max={3600} step={0.1}
+                      key={selectedClip.id + ':' + selectedClip.sourceEnd}
+                      defaultValue={roundTime(clipDuration(selectedClip))}
+                      onBlur={(event) => {
+                        const input = event.currentTarget;
+                        const previous = roundTime(clipDuration(selectedClip));
+                        const next = Number.isFinite(input.valueAsNumber)
+                          ? roundTime(Math.max(0.1, Math.min(3600, input.valueAsNumber))) : previous;
+                        input.value = String(next);
+                        if (next !== previous) updateSelectedClip((clip) => ({ sourceEnd: roundTime(clip.sourceStart + next) }));
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') event.currentTarget.blur();
+                      }} />
+                  </label>
+                </section>
+              )}
+              {selectedClip.trackId === 'video-main' && selectedClipMedia?.hasVideo && (
+                <button className="secondary-button" type="button" onClick={() => {
+                  updateSelectedClip(() => ({ trackId: 'overlay-1', overlayPosition: 'bottom-right' }));
+                }}>
+                  <Layers3 size={16} aria-hidden="true" />
+                  Move to picture overlay
+                </button>
+              )}
+              {selectedClip.trackId === 'overlay-1' && selectedClipMedia && (
+                <section className="property-section">
+                  <div className="property-heading"><h3>Picture overlay</h3></div>
+                  <label className="clip-field">
+                    <span>Position on canvas</span>
+                    <select value={selectedClip.overlayPosition ?? 'bottom-right'} onChange={(event) => {
+                      const overlayPosition = event.target.value;
+                      updateSelectedClip(() => ({ overlayPosition }));
+                    }}>
+                      <option value="top-left">Top left</option>
+                      <option value="top-right">Top right</option>
+                      <option value="bottom-left">Bottom left</option>
+                      <option value="bottom-right">Bottom right</option>
+                      <option value="center">Center</option>
+                    </select>
+                  </label>
+                  <button className="secondary-button" type="button" onClick={() => {
+                    const start = project.clips.filter((clip) => clip.trackId === 'video-main')
+                      .reduce((end, clip) => Math.max(end, clipEnd(clip)), 0);
+                    updateSelectedClip(() => ({ trackId: 'video-main', start: roundTime(start) }));
+                    setPlayhead(start);
+                  }}>
+                    Move to Video track
+                  </button>
+                </section>
+              )}
+              {selectedClipMedia?.hasAudio && selectedClip.trackId !== 'overlay-1' && (
+                <section className="property-section">
+                  <div className="property-heading"><h3>Audio</h3></div>
+                  <label className="clip-field">
+                    <span>Clip volume (%)</span>
+                    <input type="number" min={0} max={100} step={1}
+                      key={selectedClip.id + ':' + (selectedClip.volume ?? 1)}
+                      defaultValue={Math.round((selectedClip.volume ?? 1) * 100)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') event.currentTarget.blur();
+                      }}
+                      onBlur={(event) => {
+                        const input = event.currentTarget;
+                        const percent = input.valueAsNumber;
+                        if (!Number.isFinite(percent)) {
+                          input.value = String(Math.round((selectedClip.volume ?? 1) * 100));
+                          return;
+                        }
+                        const volume = Math.max(0, Math.min(100, percent)) / 100;
+                        input.value = String(Math.round(volume * 100));
+                        if (volume !== (selectedClip.volume ?? 1)) updateSelectedClip(() => ({ volume }));
+                      }} />
+                  </label>
+                </section>
+              )}
+              {selectedClipMedia?.hasVideo && ['video-main', 'overlay-1'].includes(selectedClip.trackId) && (
+                <>
+                <ClipEffects key={selectedClip.id} clip={selectedClip} playhead={playhead} frameRate={project.canvas.frameRate}
+                  onTransition={(type, duration) => updateEffects('setTransition', { type, duration })}
+                  onKeyframe={(time, values) => updateEffects('setTransformKeyframe', { time, ...values })}
+                  onRemoveKeyframe={(time) => updateEffects('removeTransformKeyframe', { time })}
+                />
+                </>
+              )}
               <button className="danger-button" type="button" onClick={removeSelectedClip}>
                 <Trash2 size={16} />
                 Remove clip
@@ -1492,6 +1828,12 @@ function App() {
                 <Plus size={16} />
                 Add another copy
               </button>
+              {selectedMedia.hasVideo && (
+                <button className="secondary-button" type="button" onClick={() => addPictureOverlay(selectedMedia, { start: playhead >= project.duration ? 0 : playhead })}>
+                  <Layers3 size={16} aria-hidden="true" />
+                  Add picture overlay
+                </button>
+              )}
             </div>
           ) : (
             <div className="inspector-content">
@@ -1525,6 +1867,9 @@ function App() {
             <IconButton label="Delete selected clip" onClick={removeSelectedClip} disabled={!selectedClip || autoBusy}>
               <Trash2 size={17} />
             </IconButton>
+            <IconButton label="Add text" onClick={insertCaption} disabled={autoBusy || !hasVideo}>
+              <Type size={17} />
+            </IconButton>
             <span className="toolbar-separator" aria-hidden="true" />
             <button className="magnet-control" type="button" aria-pressed={snap} disabled={autoBusy} onClick={() => setSnap((current) => !current)}>
               <Magnet size={16} />
@@ -1534,9 +1879,9 @@ function App() {
             <button
               className="secondary-button auto-edit-button"
               type="button"
-              disabled={!canAutoEdit}
+              disabled={!canAutoEdit || captureBusy}
               onClick={() => runAutoEdit(false)}
-              title="Remove pauses and close gaps across the main video track"
+              title={layeredEdit ? 'Remove pauses before adding overlays, captions, or audio' : 'Remove pauses and close gaps across the main video track'}
             >
               <WandSparkles size={17} aria-hidden="true" />
               Remove pauses
@@ -1545,16 +1890,37 @@ function App() {
               className="secondary-button auto-export-button"
               type="button"
               aria-label="Auto-edit and export"
-              disabled={!canAutoEdit}
+              disabled={!canAutoEdit || captureBusy}
               onClick={() => runAutoEdit(true)}
-              title="Remove pauses, close gaps, and export an MP4"
+              title={layeredEdit ? 'Remove pauses before adding overlays, captions, or audio' : 'Remove pauses, close gaps, and export an MP4'}
             >
               <Download size={16} aria-hidden="true" />
               <span>Auto-edit &amp; export</span>
             </button>
+            <button type="button" className="secondary-button caption-control"
+              aria-label={captionState.ready ? 'Generate offline captions' : 'Set up offline captions'}
+              title={captionState.ready ? 'Transcribe speech from the Video track' : 'Download one-time offline caption files (64 MB)'}
+              disabled={!window.cutline || captionBusy || autoBusy || (captionState.ready && !hasVideo)}
+              onClick={startCaptions}>
+              <Type size={16} aria-hidden="true" />
+              <span>{captionState.ready ? 'Auto captions' : 'Set up captions'}</span>
+            </button>
           </div>
-          <div className={`timeline-status${autoEditStatus ? ' has-auto-status' : ''}`}>
-            {autoEditStatus ? (
+          <div className={`timeline-status${captionFeedback || autoEditStatus || exportResult || layeredEdit ? ' has-auto-status' : ''}`}>
+            {exportResult ? (
+              <div className="auto-edit-feedback">
+                <p role="status" title={exportResult.path}>MP4 saved · {exportResult.encoder.label}</p>
+              </div>
+            ) : captionFeedback ? (
+              <div className="auto-edit-feedback">
+                <p role={captionState.phase === 'failed' ? 'alert' : 'status'} title={captionFeedback}>{captionFeedback}</p>
+                {captionBusy && <button type="button" className="text-button" onClick={() => desktopBridge.cancelCaptions()}>Cancel captions</button>}
+              </div>
+            ) : layeredEdit ? (
+              <div className="auto-edit-feedback">
+                <p title="Run pause removal before adding overlays, captions, or audio">Run pause removal before adding layers.</p>
+              </div>
+            ) : autoEditStatus ? (
               <div className="auto-edit-feedback">
                 <p
                   role={autoEdit.phase === 'failed' ? 'alert' : 'status'}
@@ -1591,7 +1957,18 @@ function App() {
         <div className="timeline-scroll" tabIndex={0} aria-label="Timeline tracks" inert={autoBusy}>
             <div className="timeline-content" style={{ '--timeline-content-width': `${timelineWidth}px` }}>
               <div className="track-label ruler-label" aria-hidden="true">Tracks</div>
-              <div className="ruler">
+              <div className="ruler"
+                onPointerDown={(event) => {
+                  if (event.button !== 0 || !event.isPrimary) return;
+                  rulerPointer.current = event.pointerId;
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  scrubRuler(event);
+                }}
+                onPointerMove={(event) => {
+                  if (rulerPointer.current === event.pointerId) scrubRuler(event);
+                }}
+                onLostPointerCapture={() => { rulerPointer.current = null; }}
+              >
                 {timelineTicks.map((tick) => (
                   <button
                     className="ruler-tick"
@@ -1599,7 +1976,7 @@ function App() {
                     type="button"
                     aria-label={`Seek to ${tick} seconds`}
                     style={{ transform: `translateX(${tick * pixelsPerSecond}px)` }}
-                    onClick={() => seekTimeline(tick)}
+                    onClick={(event) => { if (event.detail === 0) seekTimeline(tick); }}
                   >
                     {tick % 5 === 0 ? formatTime(tick) : ''}
                   </button>
@@ -1652,13 +2029,24 @@ function App() {
                               suppressClipClick.current = null;
                               return;
                             }
-                            pendingPlayback.current = null;
-                            videoRef.current?.pause();
+                            setIsPlaying(false);
+                            setSourcePreview(false);
                             setSelectedClipId(clip.id);
                             setSelectedMediaId(media?.id ?? null);
                             setPlayhead(clip.start);
                           }}
                         >
+                          {media?.hasAudio && clip.trackId !== 'overlay-1' && (
+                            <TimelineWaveform media={media} sourceStart={clip.sourceStart} sourceEnd={clip.sourceEnd} readPeaks={desktopBridge.readPeaks} />
+                          )}
+                          {clip.transitionIn && (
+                            <i className="clip-effect-mark" aria-hidden="true"
+                              style={{ width: Math.min(100, 100 * (transitionForClip(clip, project.canvas.frameRate)?.duration ?? 0) / clipDuration(clip)) + '%' }} />
+                          )}
+                          {clip.keyframes?.filter(({ time }) => time >= clip.sourceStart && time <= clip.sourceEnd).map(({ time }) => (
+                            <i key={time} className="clip-keyframe-mark" aria-hidden="true"
+                              style={{ left: (100 * (time - clip.sourceStart) / clipDuration(clip)) + '%' }} />
+                          ))}
                           <span>{clip.name}</span>
                           <small>{formatTime(clipDuration(clip), true)}</small>
                         </button>

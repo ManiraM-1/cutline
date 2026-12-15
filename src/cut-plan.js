@@ -32,6 +32,7 @@ export function applyCutPlan(project, plan) {
     const clip = {
       ...target,
       id: index === 0 ? target.id : crypto.randomUUID(),
+      ...(index && target.transitionIn ? { transitionIn: null } : {}),
       name: index === 0 ? target.name : `${target.name} cut ${index + 1}`,
       start: round(position),
       sourceStart: round(target.sourceStart + start - target.start),

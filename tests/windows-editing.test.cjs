@@ -13,7 +13,7 @@ function probe(file) {
   ], { encoding: 'utf8', windowsHide: true }));
 }
 
-test('Cutline removes a pause and exports an MP4 in the Windows editor', { timeout: 120_000 }, async () => {
+test('Cutline exports pause cuts, layers, offline captions, transitions, and keyframes on Windows', { timeout: 300_000 }, async () => {
   const tempRoot = await fs.realpath(os.tmpdir());
   const scratch = await fs.mkdtemp(path.join(tempRoot, 'cutline-editing-'));
   let editor;
@@ -111,7 +111,216 @@ test('Cutline removes a pause and exports an MP4 in the Windows editor', { timeo
       await editor.close();
       editor = undefined;
       await recording.saveAs(demo);
+      return;
     }
+
+    const picture = path.join(scratch, 'Red picture.png');
+    const music = path.join(scratch, 'Score.wav');
+    const layeredOutput = path.join(scratch, 'Layered export.mp4');
+    const projectFile = path.join(scratch, 'Layered project.cutline');
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'color=red:s=160x90', '-frames:v', '1', '-update', '1', picture],
+    { windowsHide: true, timeout: 15_000 });
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=880:duration=2', music],
+    { windowsHide: true, timeout: 15_000 });
+    await editor.evaluate(({ dialog }, { picture, music, layeredOutput }) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picture, music] });
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: layeredOutput });
+    }, { picture, music, layeredOutput });
+    await importButton.click();
+    const audioClip = page.getByRole('group', { name: 'Audio track' }).getByRole('button', { name: /Score/ });
+    await audioClip.click();
+    await audioClip.locator('canvas.clip-waveform').waitFor({ state: 'visible' });
+    await page.getByRole('spinbutton', { name: 'Clip volume (%)' }).fill('60');
+    await page.getByRole('spinbutton', { name: 'Clip volume (%)' }).press('Enter');
+
+    await page.getByRole('group', { name: 'Video track' }).getByRole('button', { name: /Red picture/ }).click();
+    await page.getByRole('button', { name: 'Move to picture overlay' }).click();
+    await page.getByLabel('Position on canvas').selectOption('top-left');
+    const earlier = page.getByRole('button', { name: 'Move clip earlier' });
+    for (let step = 0; step < 10; step += 1) await earlier.press('Enter');
+    await page.getByRole('button', { name: 'Seek to 1 seconds' }).press('Enter');
+    await page.getByRole('button', { name: 'Add text' }).click();
+    const text = page.getByRole('textbox', { name: 'Text on video' });
+    await text.fill('100% ready');
+    await text.press('Tab');
+    assert.equal(await page.locator('.canvas-text').innerText(), '100% ready');
+    assert.equal(await page.locator('.canvas-overlay[data-position="top-left"] img').count(), 1);
+    assert.equal(await page.locator('audio.canvas-audio').count(), 1);
+
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await page.getByRole('button', { name: 'Pause', exact: true }).click();
+    await page.getByRole('button', { name: 'Seek to 1 seconds' }).press('Enter');
+
+    const exportButton = page.getByRole('button', { name: 'Export video', exact: true });
+    await exportButton.click();
+    await exportButton.waitFor({ state: 'visible', timeout: 60_000 });
+    assert.deepEqual(await page.getByRole('alert').allTextContents(), []);
+    const layered = probe(layeredOutput);
+    assert.equal(layered.streams.find((stream) => stream.codec_type === 'audio')?.codec_name, 'aac');
+    assert.ok(Number(layered.format.duration) > Number(result.format.duration));
+
+    const pixels = execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', '1.2', '-i', layeredOutput,
+      '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+    { windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: 15_000 });
+    const pixelAt = (x, y) => pixels.subarray((y * 1080 + x) * 3, (y * 1080 + x) * 3 + 3);
+    const [red, green, blue] = pixelAt(100, 130);
+    assert.ok(red > 180 && green < 45 && blue < 45, 'The red overlay should be visible in the top-left corner.');
+    let captionPixels = 0;
+    for (let y = 1630; y < 1750; y += 2) {
+      for (let x = 350; x < 730; x += 2) {
+        if (pixelAt(x, y).every((channel) => channel > 220)) captionPixels += 1;
+      }
+    }
+    assert.ok(captionPixels > 100, 'The caption should contain visible white text near the bottom of the video.');
+
+    const audioSample = execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', '0.7', '-i', layeredOutput,
+      '-t', '0.12', '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'],
+    { windowsHide: true, timeout: 15_000 });
+    const toneAt = (frequency) => {
+      let sine = 0;
+      let cosine = 0;
+      for (let i = 0; i < audioSample.length / 2; i += 1) {
+        const value = audioSample.readInt16LE(i * 2);
+        const phase = 2 * Math.PI * frequency * i / 8000;
+        sine += value * Math.sin(phase);
+        cosine += value * Math.cos(phase);
+      }
+      return Math.hypot(sine, cosine) / (audioSample.length / 2);
+    };
+    assert.ok(toneAt(440) > 900, 'The original video audio should remain in the export.');
+    assert.ok(toneAt(880) > 500, 'The separate audio clip should be mixed into the export.');
+
+    const server = await page.evaluate(() => window.cutline.setAutomationEnabled(true));
+    assert.equal(server.enabled, true);
+    try {
+      async function callTool(name, args, timeout = 12_000) {
+        const response = await fetch(server.endpoint, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + server.token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+          signal: AbortSignal.timeout(timeout),
+        });
+        const { result } = await response.json();
+        assert.equal(result?.isError, false, result?.content?.[0]?.text);
+        return result.structuredContent;
+      }
+      const { clip: title } = await callTool('addText', { text: 'Automated title', start: 0, duration: 2, layout: 'title' });
+      assert.equal(title.trackId, 'overlay-1');
+      const bin = await callTool('mediaBin', {});
+      const image = bin.items.find((item) => item.name === 'Red picture.png');
+      const { clip: overlay } = await callTool('addOverlay', { mediaId: image.id, start: 1, duration: 1, position: 'center' });
+      assert.equal(overlay.overlayPosition, 'center');
+      const elements = await callTool('elements', { trackId: 'audio-1' });
+      await callTool('setClipVolume', { id: elements.items[0].id, percent: 25 });
+      await editor.evaluate(({ dialog }, projectFile) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath: projectFile });
+      }, projectFile);
+      await page.getByRole('button', { name: 'Save project', exact: true }).click();
+      await page.getByText('Saved locally', { exact: true }).waitFor();
+      const snapshot = JSON.parse(await fs.readFile(projectFile, 'utf8'));
+      assert.equal(snapshot.project.clips.find((clip) => clip.id === title.id).text, 'Automated title');
+      assert.equal(snapshot.project.clips.find((clip) => clip.id === elements.items[0].id).volume, 0.25);
+      await callTool('setClipVolume', { id: elements.items[0].id, percent: 40 });
+      await callTool('saveProject', {});
+      const overwritten = JSON.parse(await fs.readFile(projectFile, 'utf8'));
+      assert.equal(overwritten.project.clips.find((clip) => clip.id === elements.items[0].id).volume, 0.4);
+
+      const speechSample = process.env.CUTLINE_SPEECH_SAMPLE;
+      if (speechSample) {
+        const speech = path.join(scratch, 'Interview.mp4');
+        const animated = path.join(scratch, 'Effects export.mp4');
+        const effectsProject = path.join(scratch, 'Effects.cutline');
+        execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'color=blue:s=320x180:r=30', '-i', speechSample,
+          '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', speech],
+        { windowsHide: true, timeout: 20_000 });
+        const speechDuration = Number(probe(speech).format.duration);
+        const project = { name: 'Effects', canvas: { width: 320, height: 180, aspect: '16:9', frameRate: 30 },
+          media: [
+            { id: 'red', path: picture, name: 'Red picture.png', duration: 4, hasVideo: true, hasAudio: false, isImage: true },
+            { id: 'speech', path: speech, name: 'Interview.mp4', duration: speechDuration, hasVideo: true, hasAudio: true },
+          ],
+          clips: [
+            { id: 'before', mediaId: 'red', trackId: 'video-main', start: 0, sourceStart: 0, sourceEnd: 2, name: 'Opening still' },
+            { id: 'speech-clip', mediaId: 'speech', trackId: 'video-main', start: 2, sourceStart: 0,
+              sourceEnd: speechDuration, name: 'Interview' },
+          ],
+        };
+        await fs.writeFile(effectsProject, JSON.stringify({ schemaVersion: 1, project }), 'utf8');
+        await editor.evaluate(({ dialog }, { effectsProject, animated }) => {
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [effectsProject] });
+          dialog.showSaveDialog = async () => ({ canceled: false, filePath: animated });
+        }, { effectsProject, animated });
+        await page.getByRole('button', { name: 'Open project' }).click();
+        await page.getByRole('group', { name: 'Video track' }).getByRole('button', { name: /Interview/ }).click();
+
+        await page.getByRole('combobox', { name: 'Style' }).selectOption('dip-to-black');
+        assert.equal(await page.getByRole('combobox', { name: 'Style' }).inputValue(), 'dip-to-black');
+        await callTool('setTransition', { id: 'speech-clip', type: 'dissolve', duration: 0.8 });
+        assert.equal(await page.getByRole('combobox', { name: 'Style' }).inputValue(), 'dissolve');
+        await page.getByRole('button', { name: 'Add keyframe', exact: true }).click();
+        await callTool('setTransformKeyframe', { id: 'speech-clip', time: 3, x: 0, y: 0, scale: 100 });
+        await callTool('setTransformKeyframe', { id: 'speech-clip', time: 5, x: 35, y: 0, scale: 40 });
+
+        await page.getByRole('button', { name: 'Set up offline captions' }).click();
+        await page.getByRole('button', { name: 'Generate offline captions' }).waitFor({ state: 'visible', timeout: 130_000 });
+        assert.equal((await callTool('captionStatus', {})).ready, true);
+        await editor.evaluate(({ net }) => {
+          const fetchFile = net.fetch.bind(net);
+          net.fetch = (url, options) => {
+            if (String(url).startsWith('https:')) throw new Error('Remote requests disabled after caption setup.');
+            return fetchFile(url, options);
+          };
+        });
+        await callTool('generateCaptions', { language: 'en' });
+        await page.getByRole('status').getByText(/captions added/).waitFor({ timeout: 85_000 });
+        const captions = await callTool('elements', { trackId: 'captions' });
+        assert.ok(captions.items.every((clip) => clip.start >= 2 && clip.generatedCaption));
+        assert.match(captions.items.map((clip) => clip.text).join(' '), /fellow Americans/i);
+        assert.match(captions.items.map((clip) => clip.text).join(' '), /country/i);
+        assert.equal((await callTool('captionStatus', {})).count, captions.items.length);
+
+        const result = await callTool('export', { path: animated }, 60_000);
+        assert.equal(result.path, animated);
+        const length = Number(probe(animated).format.duration);
+        assert.ok(Math.abs(length - (2 + speechDuration)) < 0.09, 'Effects should preserve project duration.');
+        const readFrame = (time) => execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
+          '-ss', String(time), '-i', animated, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+        { windowsHide: true, timeout: 12_000 });
+        const pixel = (frame, x, y) => frame.subarray((y * 320 + x) * 3, (y * 320 + x) * 3 + 3);
+        const blend = pixel(readFrame(2.4), 160, 55);
+        assert.ok(blend[0] > 80 && blend[2] > 80, 'The rendered dissolve should contain both source colors.');
+        assert.ok(pixel(readFrame(3), 160, 55)[2] > 180);
+        const after = readFrame(5.1);
+        assert.ok(pixel(after, 160, 55)[2] < 50 && pixel(after, 265, 80)[2] > 180,
+          'The rendered transform should shrink the blue clip and move it to the right.');
+        let white = 0;
+        for (let y = 125; y < 168; y += 1) {
+          for (let x = 15; x < 305; x += 1) {
+            if (pixel(after, x, y).every((channel) => channel > 200)) white += 1;
+          }
+        }
+        assert.ok(white > 80, 'The offline-generated caption should be visible in the exported frame.');
+
+        await callTool('setTransition', { id: 'speech-clip', type: 'dip-to-black', duration: 0.8 });
+        const dipFile = path.join(scratch, 'Dip export.mp4');
+        await callTool('export', { path: dipFile }, 60_000);
+        const dipFrame = execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', '2.4',
+          '-i', dipFile, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+        { windowsHide: true, timeout: 12_000 });
+        assert.ok(pixel(dipFrame, 160, 55).every((channel) => channel < 20),
+          'The exported dip should reach black at its midpoint.');
+
+        await page.getByRole('button', { name: 'Open project' }).click();
+        await page.getByRole('button', { name: 'Remove pauses', exact: true }).click();
+        await page.getByRole('status').getByText(/No pauses or timeline gaps found|s removed/).waitFor({ timeout: 30_000 });
+      }
+    } finally {
+      await page.evaluate(() => window.cutline.setAutomationEnabled(false));
+    }
+    assert.deepEqual(rendererErrors, []);
   } finally {
     try {
       await editor?.close();
