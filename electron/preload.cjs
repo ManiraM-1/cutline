@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('cutline', {
   appendRecording: (id, stream, bytes) => ipcRenderer.invoke('recording:append', id, stream, bytes),
   finishRecording: (id) => ipcRenderer.invoke('recording:finish', id),
   cancelRecording: (id) => ipcRenderer.invoke('recording:cancel', id),
+  importLut: () => ipcRenderer.invoke('lut:import'),
+  getColorScopes: (project, id, time) => ipcRenderer.invoke('color:scopes', project, id, time),
   getCaptionStatus: () => ipcRenderer.invoke('captions:status'),
   setupCaptions: () => ipcRenderer.invoke('captions:setup'),
   generateCaptions: () => ipcRenderer.invoke('captions:generate'),

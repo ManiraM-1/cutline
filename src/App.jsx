@@ -36,6 +36,9 @@ import { flushSync } from 'react-dom';
 import { applyCutPlan, createCutPlan } from './cut-plan.js';
 import { CompositionPreview } from './composition-preview.jsx';
 import { ClipEffects } from './clip-effects.jsx';
+import { applyTranscriptCuts, makeTranscript, planTranscriptCuts, readTranscript } from './transcript.js';
+import { TranscriptPanel } from './transcript-panel.jsx';
+import { ClipColor } from './clip-color.jsx';
 import { GradeControls } from './grade-controls.jsx';
 import { RecordingDialog, RecordingStatus, useRecording } from './recording.jsx';
 import { normalizeGrade } from '../electron/color-grade.mjs';
@@ -304,6 +307,13 @@ function App() {
   const [copiedField, setCopiedField] = useState(null);
   const [cutPlan, setCutPlan] = useState(null);
   const cutPlanBase = useRef(null);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcriptSelection, setTranscriptSelection] = useState({ ids: [], base: null, reason: '' });
+  const transcript = useMemo(() => readTranscript(project), [project]);
+  const transcriptIds = transcriptSelection.base === project.transcript && transcript.status === 'ready'
+    ? transcriptSelection.ids : [];
+  const transcriptPlan = transcriptIds.length
+    ? planTranscriptCuts(project, transcriptIds, transcriptSelection.reason) : null;
   const automationDialog = useRef(null);
   const playbackTime = useRef(0);
   const [sourcePreview, setSourcePreview] = useState(false);
@@ -562,10 +572,13 @@ function App() {
     } else {
       const media = project.media.find((item) => item.id === clip.mediaId);
       if (!media?.hasVideo || !['video-main', 'overlay-1'].includes(clip.trackId)) {
-        throw new Error('Choose a Video or picture overlay clip to animate.');
+        throw new Error('Choose a Video or picture overlay clip.');
       }
       if (name === 'setColorGrade') {
         update = { grade: normalizeGrade({ ...clip.grade, ...args }) };
+      } else if (name === 'setClipLut') {
+        if (args.lutId && !project.luts?.some((item) => item.id === args.lutId)) throw new Error('Choose an imported 3D LUT.');
+        update = { lutId: args.lutId || null };
       } else if (name === 'removeTransformKeyframe') {
         const sourceTime = roundTime(clip.sourceStart + args.time - clip.start);
         update = { keyframes: (clip.keyframes ?? []).filter((key) => key.time !== sourceTime) };
@@ -578,7 +591,7 @@ function App() {
       clips: current.clips.map((item) => item.id === clip.id ? { ...item, ...update } : item),
     }));
     return { ok: true, id: clip.id, ...update };
-  }, [commit, project.canvas.frameRate, project.media]);
+  }, [commit, project.canvas.frameRate, project.luts, project.media]);
 
   const updateEffects = (name, args) => {
     try {
@@ -587,6 +600,21 @@ function App() {
       if (name === 'setColorGrade') setGradeDraft(null);
     } catch (effectError) {
       setError(effectError.message);
+    }
+  };
+
+  const importLut = async () => {
+    setError(null);
+    try {
+      const lut = await desktopBridge.importLut();
+      if (!lut) return;
+      commit((current) => ({
+        ...current,
+        luts: [...(current.luts ?? []), lut],
+        clips: current.clips.map((clip) => clip.id === selectedClipId ? { ...clip, lutId: lut.id } : clip),
+      }));
+    } catch (importError) {
+      setError(importError.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
     }
   };
 
@@ -861,11 +889,16 @@ function App() {
     desktopBridge.getAutomationStatus().then(setAutomationStatus).catch(() => {});
   }, []);
 
+  const automationProject = useMemo(() => {
+    const { luts, transcript, ...summary } = project;
+    return summary;
+  }, [project]);
+
   useEffect(() => {
     if (!automationStatus.enabled) return;
     desktopBridge.syncAutomationState({
       app: { screen: 'editor', automationEnabled: automationStatus.enabled },
-      project,
+      project: automationProject,
       projectFile,
       playhead,
       playing: isPlaying,
@@ -874,7 +907,7 @@ function App() {
       zoom,
       export: { active: isExporting, progress: exportProgress },
     });
-  }, [automationStatus.enabled, exportProgress, isExporting, isPlaying, playhead, project, projectFile, selectedClipId, selectedMediaId, zoom]);
+  }, [automationProject, automationStatus.enabled, exportProgress, isExporting, isPlaying, playhead, projectFile, selectedClipId, selectedMediaId, zoom]);
 
   useEffect(() => {
     if (automationOpen && !automationDialog.current.open) automationDialog.current.showModal();
@@ -937,14 +970,29 @@ function App() {
               name: text, text, start: roundTime(start), sourceStart: 0, sourceEnd: roundTime(end - start),
               generatedCaption: true,
             }));
-          if (generated.length) {
-            commit((current) => ({ ...current,
-              clips: [...current.clips.filter((clip) => !clip.generatedCaption), ...generated],
-            }));
-          }
+          commit((current) => ({ ...current,
+            transcript: makeTranscript(current, args.cues),
+            clips: [...current.clips.filter((clip) => !clip.generatedCaption), ...generated],
+          }));
           value = { count: generated.length };
           break;
         }
+        case 'listLuts':
+          value = (project.luts ?? []).map(({ id, name, size }) => ({ id, name, size }));
+          break;
+        case 'getTranscript':
+          value = transcript;
+          break;
+        case 'getTranscriptCutPlan':
+          value = transcriptPlan ? { status: 'pending', ...transcriptPlan } : { status: 'none' };
+          break;
+        case 'proposeTranscriptCuts':
+          value = { status: 'pending', ...planTranscriptCuts(project, args.ids, args.reason) };
+          setTranscriptSelection({ ids: args.ids, base: project.transcript, reason: args.reason });
+          setIsPlaying(false);
+          setAutomationOpen(false);
+          setTranscriptOpen(true);
+          break;
         case '__projectSaved':
           setProjectFile(args.filePath);
           if (JSON.stringify(project) === args.snapshot) setSavedProject(project);
@@ -1035,6 +1083,9 @@ function App() {
             workflow: ['inspect imported media', 'propose a cut plan', 'review and apply in the app', 'inspect and export'],
             recording: ['screen', 'webcam', 'screen-webcam'],
             encoding: ['auto', 'cpu'],
+            processing: { modes: ['auto', 'cpu'], gpuDecoding: 'Direct3D 11 H.264', gpuCompositing: 'OpenCL static overlays' },
+            color: ['3D .cube LUT', 'clip RGB histogram', 'clip luma waveform'],
+            transcript: ['read timed passages', 'propose ripple cuts for review'],
             limitations: ['recording requires approval in Cutline', 'no subject tracking yet', 'caption setup is completed in the editor', 'no Instagram publishing'],
           };
           break;
@@ -1063,6 +1114,7 @@ function App() {
           break;
         }
         case 'setTransition':
+        case 'setClipLut':
         case 'setColorGrade':
         case 'setTransformKeyframe':
         case 'removeTransformKeyframe':
@@ -1227,11 +1279,11 @@ function App() {
     } catch (commandError) {
       desktopBridge.respondAutomationCommand({ id, ok: false, error: commandError.message || String(commandError) });
     }
-  }), [addMediaToTimeline, addPictureOverlay, addTimedText, autoBusy, isExporting, recording, automationStatus.enabled, automationStatus.toolCount, canUndo, commit, cutPlan, hasStalePlan, isPlaying, patchClipEffects, playhead, project, projectFile, redo, removeSelectedClip, replace, seekTimeline, selectedClipId, selectedClipMedia, togglePlayback, undo, zoom]);
+  }), [addMediaToTimeline, addPictureOverlay, addTimedText, autoBusy, isExporting, recording, automationStatus.enabled, automationStatus.toolCount, canUndo, commit, cutPlan, hasStalePlan, isPlaying, patchClipEffects, playhead, project, projectFile, redo, removeSelectedClip, replace, seekTimeline, selectedClipId, selectedClipMedia, togglePlayback, transcript, transcriptPlan, undo, zoom]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
-      if (event.defaultPrevented || autoEditRunning.current || automationOpen ||
+      if (event.defaultPrevented || autoEditRunning.current || automationOpen || transcriptOpen ||
           event.target.closest?.('input, select, textarea, [contenteditable="true"], [popover]:popover-open')) return;
       if (event.code === 'Space' && !event.target.closest?.('button:not(.timeline-clip)')) {
         event.preventDefault();
@@ -1259,7 +1311,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [automationOpen, redo, removeSelectedClip, saveProject, selectedClipId, splitAtPlayhead, togglePlayback, undo]);
+  }, [automationOpen, transcriptOpen, redo, removeSelectedClip, saveProject, selectedClipId, splitAtPlayhead, togglePlayback, undo]);
 
   return (
     <div className="app-shell" style={layout.style} data-compact={layout.compact || undefined}>
@@ -1329,6 +1381,16 @@ function App() {
                 <option value="cpu">CPU (x264)</option>
               </select>
             </label>
+            <label className="clip-field">
+              <span>Video processing</span>
+              <select value={project.exportProcessing ?? 'auto'} onChange={(event) => {
+                const exportProcessing = event.target.value;
+                commit((current) => ({ ...current, exportProcessing }));
+              }}>
+                <option value="auto">Automatic (GPU when available)</option>
+                <option value="cpu">CPU decoding and compositing</option>
+              </select>
+            </label>
           </div>
           <button
             className="primary-button export-button"
@@ -1343,6 +1405,21 @@ function App() {
         </div>
       </header>
       <RecordingStatus recording={recording} />
+      <TranscriptPanel open={transcriptOpen} transcript={transcript} ids={transcriptIds} plan={transcriptPlan}
+        formatTime={formatTime} onClose={() => setTranscriptOpen(false)}
+        setIds={(ids) => setTranscriptSelection({ ids, base: project.transcript, reason: '' })}
+        onJump={(time) => { seekTimeline(time); setTranscriptOpen(false); }}
+        onApply={() => {
+          try {
+            const edited = applyTranscriptCuts(project, transcriptIds);
+            commit(edited);
+            seekTimeline(transcriptPlan.ranges[0].start);
+            setTranscriptSelection({ ids: [], base: null, reason: '' });
+          } catch (cutError) {
+            setError(cutError.message);
+            setTranscriptOpen(false);
+          }
+        }} />
 
       <section className="workspace-menu" id="workspace-layout-menu" popover="auto" aria-label="Workspace layout">
         <div className="workspace-menu-heading">
@@ -1695,11 +1772,16 @@ function App() {
                 </div>
               </section>
 
-              {selectedClipMedia?.hasVideo && (
+              {selectedClipMedia?.hasVideo && ['video-main', 'overlay-1'].includes(selectedClip.trackId) && (
+                <>
                   <GradeControls key={selectedClip.id + '-grade'} grade={selectedClip.grade}
                     onPreview={(grade) => setGradeDraft({ id: selectedClip.id, grade })}
                     onApply={(grade) => updateEffects('setColorGrade', grade)}
                   />
+                  <ClipColor clip={selectedClip} project={project} time={previewTime} playing={isPlaying}
+                    enabled={Boolean(window.cutline)} bridge={desktopBridge} onImport={importLut}
+                    onLut={(lutId) => updateEffects('setClipLut', { lutId })} />
+                </>
               )}
               <section className="property-section">
                 <div className="property-heading">
@@ -1905,11 +1987,19 @@ function App() {
               <Type size={16} aria-hidden="true" />
               <span>{captionState.ready ? 'Auto captions' : 'Set up captions'}</span>
             </button>
+            <button type="button" className="secondary-button" disabled={!hasVideo || autoBusy}
+              onClick={() => { setIsPlaying(false); setTranscriptOpen(true); }}>Transcript</button>
           </div>
           <div className={`timeline-status${captionFeedback || autoEditStatus || exportResult || layeredEdit ? ' has-auto-status' : ''}`}>
             {exportResult ? (
               <div className="auto-edit-feedback">
-                <p role="status" title={exportResult.path}>MP4 saved · {exportResult.encoder.label}</p>
+                <p role="status" title={[
+                  exportResult.path,
+                  exportResult.processing?.decoder === 'd3d11va' ? 'Direct3D 11 decoding' : 'CPU decoding',
+                  exportResult.processing?.compositor === 'opencl' ? 'OpenCL compositing' :
+                    exportResult.processing?.compositor === 'mixed' ? 'OpenCL and CPU compositing' :
+                    exportResult.processing?.compositor === 'cpu' ? 'CPU compositing' : '',
+                ].filter(Boolean).join(' · ')}>MP4 saved · {exportResult.encoder.label}</p>
               </div>
             ) : captionFeedback ? (
               <div className="auto-edit-feedback">

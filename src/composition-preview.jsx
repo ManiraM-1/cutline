@@ -1,16 +1,17 @@
 import { useEffect, useRef } from 'react';
+import { LutPreview } from './lut-preview.jsx';
 import { wrapClipText } from '../electron/text-layout.mjs';
 import { gradeFilter } from '../electron/color-grade.mjs';
 import { outgoingSource, previousAtCut, transformAt, transitionForClip } from '../electron/timeline-effects.mjs';
 
-function TimelineMedia({ media, clip, displayTime, playing, mediaUrl, className, onError, style }) {
+function TimelineMedia({ media, clip, displayTime, playing, mediaUrl, className, onError, style, lut }) {
   const element = useRef(null);
   const isAudio = clip?.trackId === 'audio-1' || !media.hasVideo;
   const volume = clip?.trackId === 'overlay-1' ? 0 : (clip?.volume ?? 1);
 
   useEffect(() => {
     const player = element.current;
-    if (!player) return;
+    if (!player || media.isImage) return;
 
     const sync = () => {
       if (player.readyState < 1) return;
@@ -28,13 +29,17 @@ function TimelineMedia({ media, clip, displayTime, playing, mediaUrl, className,
     sync();
     player.addEventListener('loadedmetadata', sync);
     return () => player.removeEventListener('loadedmetadata', sync);
-  }, [clip, displayTime, playing, volume]);
+  }, [clip, displayTime, media.isImage, playing, volume]);
 
   const src = mediaUrl(media.path);
-  if (media.isImage) return <img className={className} style={style} src={src} alt="" onError={onError} />;
-
+  const crossOrigin = lut ? 'anonymous' : undefined;
   const Element = isAudio ? 'audio' : 'video';
-  return <Element className={className} style={style} ref={element} src={src} preload="auto" playsInline muted={volume === 0} onError={onError} />;
+  return <>
+    {media.isImage
+      ? <img className={className} style={style} ref={element} crossOrigin={crossOrigin} src={src} alt="" onError={onError} />
+      : <Element className={className} style={style} ref={element} crossOrigin={crossOrigin} src={src} preload="auto" playsInline muted={volume === 0} onError={onError} />}
+    {lut && <LutPreview source={element} lut={lut} className={className} style={style} />}
+  </>;
 }
 
 export function CompositionPreview({ project, playhead, playing, source, mediaUrl, onError, gradeDraft }) {
@@ -61,8 +66,9 @@ export function CompositionPreview({ project, playhead, playing, source, mediaUr
     const media = project.media.find((item) => item.id === clip?.mediaId);
     const grade = gradeDraft?.id === clip?.id ? gradeDraft.grade : clip?.grade;
     const appearance = { ...style, filter: gradeFilter(grade) };
+    const lut = clip?.lutId && project.luts?.find((item) => item.id === clip.lutId);
     return media ? (
-      <TimelineMedia key={clip.id} {...{ media, clip, mediaUrl, className, onError, playing }} style={appearance} displayTime={time} />
+      <TimelineMedia key={clip.id} {...{ media, clip, mediaUrl, className, onError, playing, lut }} style={appearance} displayTime={time} />
     ) : null;
   };
 

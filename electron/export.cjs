@@ -2,6 +2,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { wrapClipText } = require('./text-layout.mjs');
 const { hasGrade, normalizeGrade } = require('./color-grade.mjs');
+const { colorFilters, stageLut } = require('./color-render.cjs');
+const { canDecodeOnGpu, canCompositeOnGpu, openclArgs, processingOnCpu } = require('./video-processing.cjs');
 const { softwareEncoder } = require('./video-encoder.cjs');
 const { outgoingSource, previousAtCut, transitionForClip, validateKeyframes } = require('./timeline-effects.mjs');
 
@@ -42,7 +44,7 @@ function buildTimeline(project, allowMedia) {
     }
     const volume = Number.isFinite(clip.volume) ? Math.max(0, Math.min(1, clip.volume)) : 1;
     return { ...timing, trackId, media, volume, position: clip.overlayPosition,
-      grade: normalizeGrade(clip.grade), keyframes: validateKeyframes(clip.keyframes), transitionIn: clip.transitionIn };
+      lutId: clip.lutId, grade: normalizeGrade(clip.grade), keyframes: validateKeyframes(clip.keyframes), transitionIn: clip.transitionIn };
   }).sort((a, b) => a.start - b.start);
 
   const main = clips.filter((clip) => clip.trackId === videoTrack);
@@ -81,15 +83,26 @@ function exportCanvas(project) {
   return { width, height, frameRate };
 }
 
-async function makeExportArgs(project, timeline, workingDirectory, outputPath, encoder = softwareEncoder) {
+async function makeExportArgs(project, timeline, workingDirectory, outputPath, encoder = softwareEncoder, processing = processingOnCpu) {
   const { clips, main, duration } = timeline;
   const { width, height, frameRate } = exportCanvas(project);
+
+  const lutFiles = new Map();
+  for (const id of new Set(clips.map((clip) => clip.lutId).filter(Boolean))) {
+    lutFiles.set(id, await stageLut(project.luts, id, workingDirectory, 'lut-' + lutFiles.size + '.cube'));
+  }
 
   const inputs = [];
   const filters = [];
   const segments = [];
+  const hardwareInputs = new Set();
   let inputIndex = 0;
-  function addInput({ media, sourceStart, duration: length }) {
+  function addInput(clip) {
+    const { media, sourceStart, duration: length } = clip;
+    if (processing.decode && canDecodeOnGpu(clip)) {
+      inputs.push('-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11');
+      hardwareInputs.add(inputIndex);
+    }
     if (media.isImage) inputs.push('-loop', '1', '-framerate', String(frameRate));
     else inputs.push('-ss', String(sourceStart));
     inputs.push('-t', String(length + 0.25), '-protocol_whitelist', 'file,pipe', '-i', media.path);
@@ -114,17 +127,9 @@ async function makeExportArgs(project, timeline, workingDirectory, outputPath, e
     const extension = ',tpad=stop_mode=clone:stop_duration=' + length + ',trim=duration=' + length;
     const fit = 'scale=' + fitWidth + ':' + fitHeight +
       ':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=' + frameRate;
-    let correction = '';
-    if (hasGrade(clip.grade)) {
-      const { exposure, contrast, saturation } = clip.grade;
-      const level = "clip((clip(val*" + (2 ** exposure) + ",0,maxval)-maxval/2)*" + contrast / 100 + "+maxval/2,0,maxval)";
-      const factor = saturation / 100;
-      const luma = [0.213, 0.715, 0.072].map((weight) => weight * (1 - factor));
-      const matrix = ['r', 'g', 'b'].flatMap((row, rowIndex) =>
-        ['r', 'g', 'b'].map((column, colIndex) => row + column + '=' + (luma[colIndex] + (rowIndex === colIndex ? factor : 0))));
-      correction = ",format=rgba,lutrgb=r='" + level + "':g='" + level + "':b='" + level + "',colorchannelmixer=" + matrix.join(':');
-    }
-    const source = '[' + input + ':v]trim=duration=' + length + ',setpts=PTS-STARTPTS,' + fit + correction;
+    const correction = colorFilters(clip.grade, lutFiles.get(clip.lutId));
+    const download = hardwareInputs.has(input) ? 'hwdownload,format=nv12,' : '';
+    const source = ['[' + input + ':v]' + download + 'trim=duration=' + length, 'setpts=PTS-STARTPTS', fit, ...correction].join(',');
     if (!frames.length) {
       const pad = alpha ? '' : ',pad=' + width + ':' + height + ':(ow-iw)/2:(oh-ih)/2';
       filters.push(source + pad + ',format=' + (alpha ? 'yuva420p' : 'yuv420p') + extension + '[' + output + ']');
@@ -192,6 +197,25 @@ async function makeExportArgs(project, timeline, workingDirectory, outputPath, e
     const result = 'layer' + index;
     const pictureInput = picture + 'input';
     visualInput(clip, input, pictureInput, { width: boxWidth, height: boxHeight, alpha: true });
+    if (processing.composite && canCompositeOnGpu(clip)) {
+      // Overlay a full-size transparent plate so OpenCL sees the same layer throughout the export.
+      const firstFrame = Math.ceil(clip.start * frameRate - 1e-7);
+      const frameCount = Math.max(0, Math.ceil(clip.end * frameRate - 1e-7) - firstFrame);
+      if (!frameCount) {
+        filters.push('[' + pictureInput + ']nullsink');
+        continue;
+      }
+      const pad = (expr) => expr.replace(/[WwHh]/g, (term) => ({ W: 'ow', H: 'oh', w: 'iw', h: 'ih' })[term]);
+      const base = result + 'base';
+      const plate = result + 'plate';
+      filters.push('[' + video + ']format=yuv420p,hwupload[' + base + ']');
+      filters.push('[' + pictureInput + ']trim=end_frame=' + frameCount +
+        ',pad=' + width + ':' + height + ':' + pad(x) + ':' + pad(y) + ':color=black@0' +
+        ',tpad=start=' + firstFrame + ':stop=' + (Math.ceil(duration * frameRate) + 2) + ':color=black@0,hwupload[' + plate + ']');
+      filters.push('[' + base + '][' + plate + ']overlay_opencl,hwdownload,format=yuv420p[' + result + ']');
+      video = result;
+      continue;
+    }
     filters.push('[' + pictureInput + ']setpts=PTS+' + clip.start + '/TB[' + picture + ']');
     const clock = '(t-' + clip.start + '+' + clip.sourceStart + ')';
     const adjustedX = clip.keyframes.length ? x + '+W*(' + interpolate(clip.keyframes, 'x', clock) + ')/100' : x;
@@ -231,9 +255,9 @@ async function makeExportArgs(project, timeline, workingDirectory, outputPath, e
   }
 
   const graph = await filterGraphArgs(workingDirectory, 'export.ffgraph', filters.join(';\n'));
-  const hasEffects = clips.some((clip) => clip.keyframes?.length || clip.transitionIn || hasGrade(clip.grade));
+  const hasEffects = clips.some((clip) => clip.keyframes?.length || clip.transitionIn || clip.lutId || hasGrade(clip.grade));
   return [
-    '-n', '-nostdin', ...(hasEffects ? ['-filter_complex_threads', '1'] : []), ...inputs,
+    '-n', '-nostdin', ...(processing.composite ? openclArgs : []), ...(hasEffects || processing.decode || processing.composite ? ['-filter_complex_threads', '1'] : []), ...inputs,
     ...graph, '-map', '[' + video + ']',
     '-map', audio.length > 1 ? '[aout]' : '[abase]',
     '-t', String(duration), '-c:v', encoder.id, ...encoder.args,

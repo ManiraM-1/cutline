@@ -104,11 +104,14 @@ Run automatic pause removal while the project has non-overlapping clips on the V
 
 The speech download is verified before installation. Transcription runs locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.8.4) and the [Whisper base model](https://huggingface.co/ggerganov/whisper.cpp). Internet access is needed for initial setup.
 
+Open **Transcript** after generating captions. Select timed speech passages and choose **Remove selected passages** to remove them across the timeline, close the gaps, and keep the other tracks aligned. Undo restores the entire edit. Generate captions again if a new trim or move changes the Video track.
+
 ## Grade, record, and export on Windows
 
 - Select a video, still, or picture overlay and open **Color grade** in the Inspector. Adjust exposure in stops, contrast, or saturation. The preview updates as you adjust a control. Select **Apply grade** to save the change.
+- In **LUT & scopes**, import a 3D `.cube` LUT (grid size 2–33) and apply it to a clip. Imported LUTs are saved with the project. On a paused frame, **Clip scopes** shows the clip's graded RGB histogram or luma waveform.
 - Select **Record screen or webcam**. Choose a monitor, a window, or the default webcam. The combined mode adds the webcam as a separate picture overlay. The optional microphone goes into the primary clip. Cutline saves WebM recordings under **Videos / Cutline** and adds them to the current timeline after you stop.
-- Select **Export settings** to choose **Automatic (GPU when available)** or **CPU (x264)**. Automatic mode probes NVIDIA NVENC, Intel Quick Sync, AMD AMF, and hardware Media Foundation against the project canvas. Cutline uses CPU encoding when no GPU encoder works or when it fails during export. The export status reports the encoder used. Hardware acceleration applies to H.264 encoding; color filters, captions, and compositing run through FFmpeg's software filters.
+- In **Export settings**, choose encoding and video processing independently. Automatic processing uses Direct3D 11 to decode compatible H.264 footage and OpenCL to composite static picture overlays on supported GPUs. CPU processing handles other footage, animated overlays, transitions, text, and color filters. Cutline retries failed GPU paths on the CPU. The export status reports the processing and encoder used.
 
 ## Edit with an AI client
 
@@ -124,7 +127,7 @@ The speech download is verified before installation. Transcription runs locally 
 
 After one-time caption setup in the editor, the client can call `generateCaptions`, poll `captionStatus`, set an incoming transition with `setTransition`, and use `setTransformKeyframe` and `removeTransformKeyframe`. Keyframe times passed to MCP are timeline seconds. Start with the rough cut, then finish and export the layered result.
 
-Use `setColorGrade` to adjust a visual clip. Call `requestRecording` to open setup with a suggested mode and microphone preference. Capture begins after the user chooses the source and starts the recording in Cutline. Use `recordingStatus` and `stopRecording` for the approved session. Pass `encoder: "auto"` or `encoder: "cpu"` to `export` and read the encoder from the result or `exportStatus`.
+Use `getTranscript` to read timed passages and `proposeTranscriptCuts` to queue them for review. Use `listLuts` and `setClipLut` to apply project LUTs, `setColorGrade` to adjust a visual clip, and `getColorScopes` to inspect a graded frame. Call `requestRecording` to open setup with a suggested mode and microphone preference. Capture begins after the user chooses the source and starts the recording in Cutline. Use `recordingStatus` and `stopRecording` for the approved session. Pass `encoder` and `processing` to `export` to choose `auto` or `cpu` for each. The result and `exportStatus` report the active decoder, compositor, and encoder.
 
 The server is off by default and listens only on `127.0.0.1` when enabled. The bearer token grants editing and local media access to a trusted client.
 

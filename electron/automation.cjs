@@ -103,6 +103,19 @@ const tools = [
   tool('generateCaptions', 'Start local speech transcription of the Video track and add editable timed captions. Poll captionStatus for completion.', {
     language: string('Whisper language code, for example en, hi, or auto. Defaults to automatic detection.'),
   }),
+  tool('listLuts', 'List the 3D LUTs imported into the current project.'),
+  tool('setClipLut', 'Apply an imported 3D LUT to a video or image clip. Omitting lutId clears it.', {
+    id: assetId, lutId: string('LUT ID from listLuts.'),
+  }, ['id']),
+  tool('getColorScopes', 'Read RGB histogram bins and luma waveform for a graded clip at a timeline time.', {
+    id: assetId, time,
+  }, ['id', 'time']),
+  tool('getTranscript', 'Read the locally generated timed speech passages and their IDs. Generate captions first.'),
+  tool('getTranscriptCutPlan', 'Read the transcript cuts currently selected for review.'),
+  tool('proposeTranscriptCuts', 'Select timed transcript passages to ripple-delete across all tracks. Cutline asks the editor to apply the cuts.', {
+    ids: { type: 'array', minItems: 1, maxItems: 1000, items: string('Passage ID from getTranscript.') },
+    reason: string('Brief reason for selecting the passages.', { maxLength: 600 }),
+  }, ['ids']),
   tool('captionStatus', 'Check offline caption setup, transcription progress, and the number of captions generated.'),
   tool('cancelCaptions', 'Cancel the current caption setup or transcription job.'),
   tool('setTransition', 'Set the visual transition at the start of a Video clip without shifting timeline positions.', {
@@ -186,11 +199,12 @@ const tools = [
   tool('jumpToPreviousClip', 'Jump the playhead to the previous element boundary.'),
   tool('getZoom', 'Get the timeline zoom level.'),
   tool('setZoom', 'Set the timeline zoom level.', { level: number('Zoom from 0.6 to 2.2.', { minimum: 0.6, maximum: 2.2 }) }, ['level']),
-  tool('export', 'Export the composition, including grading, layers, text, and mixed audio, to MP4. Reports the encoder used.', {
+  tool('export', 'Export the composition, including grading, layers, text, and mixed audio, to MP4. Reports the decoder, overlay compositor, and encoder used.', {
     path: string('Absolute .mp4 output path.'),
     encoder: string('Use automatic GPU selection or force CPU encoding. Defaults to the project preference.', { enum: ['auto', 'cpu'] }),
+    processing: string('Video decoding and overlay compositing mode.', { enum: ['auto', 'cpu'] }),
   }, ['path']),
-  tool('exportStatus', 'Get export state, progress, and the detected hardware or CPU encoder.'),
+  tool('exportStatus', 'Get export state, progress, and the decoder, compositor, and encoder used.'),
   tool('wait', 'Wait briefly on the server for deterministic AI batches.', { seconds: number('Seconds to wait, capped at 10.', { minimum: 0, maximum: 10 }) }),
 ];
 

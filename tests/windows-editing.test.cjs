@@ -13,7 +13,7 @@ function probe(file) {
   ], { encoding: 'utf8', windowsHide: true }));
 }
 
-test('Cutline exports pause cuts, layers, offline captions, transitions, and keyframes on Windows', { timeout: 300_000 }, async () => {
+test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositing on Windows', { timeout: 300_000 }, async () => {
   const tempRoot = await fs.realpath(os.tmpdir());
   const scratch = await fs.mkdtemp(path.join(tempRoot, 'cutline-editing-'));
   let editor;
@@ -240,7 +240,8 @@ test('Cutline exports pause cuts, layers, offline captions, transitions, and key
         const project = { name: 'Effects', canvas: { width: 320, height: 180, aspect: '16:9', frameRate: 30 },
           media: [
             { id: 'red', path: picture, name: 'Red picture.png', duration: 4, hasVideo: true, hasAudio: false, isImage: true },
-            { id: 'speech', path: speech, name: 'Interview.mp4', duration: speechDuration, hasVideo: true, hasAudio: true },
+            { id: 'speech', path: speech, name: 'Interview.mp4', duration: speechDuration, hasVideo: true, hasAudio: true,
+              videoCodec: 'h264', pixelFormat: 'yuv420p' },
           ],
           clips: [
             { id: 'before', mediaId: 'red', trackId: 'video-main', start: 0, sourceStart: 0, sourceEnd: 2, name: 'Opening still' },
@@ -313,6 +314,102 @@ test('Cutline exports pause cuts, layers, offline captions, transitions, and key
         assert.ok(pixel(dipFrame, 160, 55).every((channel) => channel < 20),
           'The exported dip should reach black at its midpoint.');
 
+        const transcript = await callTool('getTranscript', {});
+        assert.equal(transcript.status, 'ready');
+        assert.ok(transcript.cues.length >= 2);
+        const removedCue = transcript.cues[0];
+        const proposed = await callTool('proposeTranscriptCuts', { ids: [removedCue.id], reason: 'Tighten the opening.' });
+        assert.ok(proposed.removed > 0.5);
+        assert.equal((await callTool('getTranscript', {})).cues.length, transcript.cues.length);
+        const applyCut = page.getByRole('button', { name: 'Remove selected passages' });
+        await applyCut.click();
+        await applyCut.or(page.getByText('Select passages to make a cut.')).first().waitFor();
+        assert.ok(!(await callTool('getTranscript', {})).cues.some(({ id }) => id === removedCue.id));
+        await page.getByRole('dialog', { name: 'Transcript' }).getByRole('button', { name: 'Close', exact: true }).click();
+        const transcriptExport = path.join(scratch, 'Transcript edit.mp4');
+        await callTool('export', { path: transcriptExport, processing: 'cpu' }, 65_000);
+        const afterTranscript = probe(transcriptExport);
+        assert.ok(Math.abs(length - Number(afterTranscript.format.duration) - proposed.removed) < 0.1);
+        assert.ok(afterTranscript.streams.some((stream) => stream.codec_type === 'audio'));
+        await callTool('undo', {});
+        assert.ok((await callTool('getTranscript', {})).cues.some(({ id }) => id === removedCue.id));
+
+        const cube = path.join(scratch, 'Green.cube');
+        await fs.writeFile(cube, 'TITLE "Test green"\nLUT_3D_SIZE 2\nDOMAIN_MAX 1.25 1 1\n' + '0 0 0\n0 1 0\n'.repeat(4));
+        const alphaPicture = path.join(scratch, 'Half blue.png');
+        execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi',
+          '-i', 'color=blue@0.5:s=160x90,format=rgba', '-frames:v', '1', '-update', '1', alphaPicture],
+        { windowsHide: true, timeout: 15_000 });
+        await page.getByRole('group', { name: 'Video track' }).getByRole('button', { name: /Opening still/ }).click();
+        await callTool('seek', { seconds: 0 });
+        await editor.evaluate(({ dialog }, file) => {
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+        }, cube);
+        await page.getByRole('button', { name: 'Import .cube' }).click();
+        const lutSelect = page.getByRole('combobox', { name: '3D LUT' });
+        await lutSelect.getByRole('option', { name: 'Test green' }).waitFor({ state: 'attached' });
+        const luts = await callTool('listLuts', {});
+        assert.equal(luts.items[0].name, 'Test green');
+        await callTool('setClipLut', { id: 'before' });
+        await callTool('setClipLut', { id: 'before', lutId: luts.items[0].id });
+        const webgl = page.locator('canvas[data-lut-preview="ready"]').first();
+        if (process.env.CUTLINE_EXPECT_PROCESSING === '1') {
+          await webgl.waitFor({ state: 'visible' });
+          const previewPixel = await webgl.evaluate((canvas) => {
+            const sample = document.createElement('canvas');
+            sample.width = sample.height = 1;
+            const context = sample.getContext('2d');
+            context.drawImage(canvas, 0, 0, 1, 1);
+            return [...context.getImageData(0, 0, 1, 1).data];
+          });
+          assert.ok(previewPixel[1] > 185 && previewPixel[1] < 225 && previewPixel[0] < 20 && previewPixel[2] < 20, previewPixel.join(','));
+        }
+        const scopes = await callTool('getColorScopes', { id: 'before', time: 0 });
+        assert.ok(scopes.histogram[1].slice(46, 57).reduce((sum, count) => sum + count, 0) > 8000 && scopes.histogram[0][0] > 8000);
+        await page.getByRole('combobox', { name: 'Clip scopes' }).selectOption('histogram');
+        await page.getByRole('img', { name: 'RGB histogram of graded clip' }).waitFor();
+        await page.getByRole('combobox', { name: 'Clip scopes' }).selectOption('waveform');
+        await page.getByRole('img', { name: 'Luma waveform of graded clip' }).waitFor();
+
+        await callTool('importToMediaBin', { path: alphaPicture });
+        const withAlpha = await callTool('mediaBin', {});
+        const halfBlue = withAlpha.items.find((item) => item.name === 'Half blue.png');
+        await callTool('addOverlay', { mediaId: halfBlue.id, start: 0.5, duration: 1, position: 'center' });
+        for (const processing of ['auto', 'cpu']) {
+          const output = path.join(scratch, 'LUT ' + processing + '.mp4');
+          const result = await callTool('export', { path: output, encoder: 'cpu', processing }, 90_000);
+          assert.equal(result.encoder.id, 'libx264');
+          if (processing === 'cpu') assert.deepEqual(result.processing, { decoder: 'cpu', compositor: 'cpu' });
+          else if (process.env.CUTLINE_EXPECT_PROCESSING === '1') {
+            assert.deepEqual(result.processing, { decoder: 'd3d11va', compositor: 'opencl' });
+            assert.equal(result.processingFallback, false);
+          }
+          process.stdout.write('Verified ' + processing + ' processing with ' + JSON.stringify(result.processing) + '.\n');
+          const sampleAt = (time) => pixel(execFileSync('ffmpeg', ['-v', 'error', '-ss', String(time), '-i', output,
+            '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { windowsHide: true, timeout: 12_000 }), 160, 90);
+          for (const time of [0.3, 1.7]) {
+            const [r, g, b] = sampleAt(time);
+            assert.ok(g > 185 && g < 225 && r < 35 && b < 35, 'Expected graded green outside the overlay at ' + time + 's: ' + [r, g, b]);
+          }
+          const [r, g, b] = sampleAt(0.8);
+          assert.ok(g > 80 && g < 175 && b > 80 && b < 175 && r < 35, 'The overlay must preserve its partial alpha: ' + [r, g, b]);
+        }
+        const portableProject = path.join(scratch, 'Portable LUT.cutline');
+        await editor.evaluate(({ dialog }, file) => {
+          dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+        }, portableProject);
+        await page.getByRole('button', { name: 'Save project', exact: true }).click();
+        await page.getByText('Saved locally', { exact: true }).waitFor({ state: 'attached' });
+        await fs.unlink(cube);
+        await page.getByRole('button', { name: 'Open project' }).click();
+        await page.getByRole('group', { name: 'Overlay track' }).getByRole('button', { name: /Half blue/ }).waitFor();
+        assert.equal((await callTool('listLuts', {})).items[0].id, luts.items[0].id);
+        const reopenedScopes = await callTool('getColorScopes', { id: 'before', time: 0 });
+        assert.deepEqual(reopenedScopes.histogram, scopes.histogram);
+        await editor.evaluate(({ dialog }, file) => {
+          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
+        }, effectsProject);
         await page.getByRole('button', { name: 'Open project' }).click();
         await page.getByRole('button', { name: 'Remove pauses', exact: true }).click();
         await page.getByRole('status').getByText(/No pauses or timeline gaps found|s removed/).waitFor({ timeout: 30_000 });
