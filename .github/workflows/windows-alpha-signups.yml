@@ -1,0 +1,64 @@
+name: Track Windows alpha signups
+
+on:
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: windows-alpha-signups
+  cancel-in-progress: false
+
+jobs:
+  tally:
+    if: >-
+      github.repository == 'ManiraM-1/cutline' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.number == 15 &&
+      !contains(github.event.issue.body, '<!-- windows-alpha-test-full -->')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const issueParams = { ...context.repo, issue_number: 15 };
+            const { data: issue } = await github.rest.issues.get(issueParams);
+            const body = issue.body ?? '';
+            if (issue.state !== 'open' || body.includes('<!-- windows-alpha-test-full -->')) return;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...issueParams,
+              per_page: 100,
+            });
+            const signups = new Set();
+            for (const { user, body } of comments) {
+              if (user?.type !== 'User' || user.login.toLowerCase() === context.repo.owner.toLowerCase()) continue;
+              const opener = (body ?? '').trim().split(/\r?\n/, 1)[0].replace(/^[*_"“”]+/, '');
+              if (/^i(?:['’]m| am) in\b/i.test(opener)) signups.add(user.login.toLowerCase());
+            }
+
+            const count = Math.min(3, signups.size);
+            const block = [
+              '<!-- windows-alpha-test-count -->',
+              '**Tester signups** ' + count + ' of 3 confirmed.',
+              ...(count === 3 ? ['This round is full. Signed-up testers can still post their results.', '<!-- windows-alpha-test-full -->'] : []),
+              '<!-- /windows-alpha-test-count -->',
+            ].join('\n');
+            const tracker = /<!-- windows-alpha-test-count -->[\s\S]*?<!-- \/windows-alpha-test-count -->/;
+            const section = '\n## Try one clip';
+            let updated;
+            if (tracker.test(body)) {
+              updated = body.replace(tracker, block);
+            } else if (body.includes(section)) {
+              updated = body.replace(section, '\n' + block + '\n' + section);
+            } else {
+              updated = body.trimEnd() + '\n\n' + block + '\n';
+            }
+
+            if (updated !== body) await github.rest.issues.update({ ...issueParams, body: updated });
+            core.info('Confirmed signups: ' + count);
