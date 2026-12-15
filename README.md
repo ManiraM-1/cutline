@@ -17,7 +17,7 @@ Cutline is in alpha. Use it for short clips and longer recordings such as interv
 - Native Windows desktop shell built with Electron.
 - Import common video and audio formats, plus PNG and JPEG stills. Video preview support depends on the codec.
 - Inspect media with `ffprobe` and preview local video without uploading it.
-- Edit video, picture overlays, titles, captions, and separate audio on four timeline tracks.
+- Edit video, picture overlays, titles, captions, and separate audio. Add overlay and audio tracks as the project grows.
 - Scrub the ruler, read audio waveforms, and split, trim, move, or remove clips. The timeline scrolls as you drag a clip near its edges.
 - Remove quiet pauses and close timeline gaps with speech detection that runs locally.
 - Connect an optional MCP client to inspect footage and propose cuts for review.
@@ -71,6 +71,8 @@ npm run package:win:dir
 
 The executable and its supporting files appear in `release/win-unpacked/`.
 
+For a signed portable release, configure a trusted Windows publisher certificate through Electron Builder, then run `npm run package:win:signed`. This command fails if the build cannot be signed. [Windows signing configuration](https://www.electron.build/docs/features/code-signing/code-signing-win/)
+
 ## Adjust your workspace
 
 - Drag the handle just above the timeline down for a larger preview or up for more track space.
@@ -99,7 +101,7 @@ Run automatic pause removal while the project has non-overlapping clips on the V
 
 1. Select **Set up captions** in the timeline to download the Windows x64 speech runtime and multilingual model once (about 64 MB). Select **Auto captions** to transcribe speech from the Video track on your CPU. Separate Audio-track music is excluded. Review the resulting clips in the Captions track, where you can change the text or timing.
 2. Select an incoming Video clip and choose **Cross-dissolve** or **Dip to black** in the Inspector. Both preserve clip timing and the audio edit. A dissolve uses the previous clip’s post-cut source frames when available, then holds its last frame. A cut after a gap starts the transition from black.
-3. Select a Video or picture overlay clip and find **Transform keyframes** in the Inspector. Choose the time in the clip, enter X, Y, and scale percentages, and add the keyframe. Add another to animate between them. X and Y are percentages of the canvas, and scale is a percentage of the fitted picture.
+3. Select a Video or picture overlay clip and find **Transform keyframes** in the Inspector. Choose the time in the clip, enter X, Y, and scale percentages, and add the keyframe. **Motion to next keyframe** controls whether the picture moves at a constant speed, eases in or out, or holds until the next keyframe. Select a saved keyframe to jump to it in the preview.
 4. Select **Export video** to render the captions, transitions, and transforms into the MP4.
 
 The speech download is verified before installation. Transcription runs locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.8.4) and the [Whisper base model](https://huggingface.co/ggerganov/whisper.cpp). Internet access is needed for initial setup.
@@ -127,6 +129,8 @@ Open **Transcript** after generating captions. Select timed speech passages and 
 
 After one-time caption setup in the editor, the client can call `generateCaptions`, poll `captionStatus`, set an incoming transition with `setTransition`, and use `setTransformKeyframe` and `removeTransformKeyframe`. Keyframe times passed to MCP are timeline seconds. Start with the rough cut, then finish and export the layered result.
 
+Use `addTrack` to create a picture overlay or audio track and `moveElementToTrack` to organize existing clips. `addOverlay` accepts a destination `trackId`. Pass an `easing` value to `setTransformKeyframe` to control motion to the following keyframe.
+
 Use `getTranscript` to read timed passages and `proposeTranscriptCuts` to queue them for review. Use `listLuts` and `setClipLut` to apply project LUTs, `setColorGrade` to adjust a visual clip, and `getColorScopes` to inspect a graded frame. Call `requestRecording` to open setup with a suggested mode and microphone preference. Capture begins after the user chooses the source and starts the recording in Cutline. Use `recordingStatus` and `stopRecording` for the approved session. Pass `encoder` and `processing` to `export` to choose `auto` or `cpu` for each. The result and `exportStatus` report the active decoder, compositor, and encoder.
 
 The server is off by default and listens only on `127.0.0.1` when enabled. The bearer token grants editing and local media access to a trusted client.
@@ -143,7 +147,7 @@ The server is off by default and listens only on `127.0.0.1` when enabled. The b
 
 ## Current export boundary
 
-The Video track accepts sequential videos and stills. Empty parts of that track render black while any active overlay, text, or separate audio continues. The Overlay track carries muted pictures or videos and centered titles. Captions are rendered into the picture. The Audio track is mixed with the Video track. MCP export always creates a new file.
+The Video track accepts sequential videos and stills. In the current source build, use **Add track** in the timeline and choose **Overlay** or **Audio**, then select a clip and change its **Track** in the Inspector. Pictures on higher overlay tracks render above lower ones. Overlay clips are muted, captions and titles render into the picture, and all audio tracks mix with the Video track. MCP export always creates a new file.
 
 ## Architecture
 

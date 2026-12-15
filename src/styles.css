@@ -115,10 +115,8 @@ button[aria-busy="true"] {
 }
 
 .brand-mark {
-  width: 16px;
-  height: 16px;
-  border: var(--rule-hair) solid var(--color-ink-2);
-  border-inline-start-color: var(--color-accent);
+  flex: none;
+  object-fit: contain;
 }
 
 .project-identity {
@@ -1354,6 +1352,35 @@ button[aria-busy="true"] {
   color: var(--color-ink-2);
 }
 
+.track-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-label > svg { flex: none; }
+
+.add-track {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: var(--color-paper-2);
+  color: var(--color-ink-2);
+  font: inherit;
+}
+
+.remove-track {
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-inline-start: auto;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
 .timeline-scroll {
   min-width: 0;
   min-height: 0;
@@ -1370,7 +1397,8 @@ button[aria-busy="true"] {
   position: relative;
   display: grid;
   grid-template-columns: var(--track-label-width) minmax(0, 1fr);
-  grid-template-rows: var(--ruler-height) repeat(4, var(--timeline-row-height));
+  grid-template-rows: var(--ruler-height);
+  grid-auto-rows: var(--timeline-row-height);
   width: calc(var(--track-label-width) + var(--timeline-content-width));
   min-width: 100%;
   min-height: 100%;

@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import cutlineLogo from '../docs/assets/cutline-logo.png';
 import { applyCutPlan, createCutPlan } from './cut-plan.js';
 import { CompositionPreview } from './composition-preview.jsx';
 import { ClipEffects } from './clip-effects.jsx';
@@ -43,6 +44,7 @@ import { GradeControls } from './grade-controls.jsx';
 import { RecordingDialog, RecordingStatus, useRecording } from './recording.jsx';
 import { normalizeGrade } from '../electron/color-grade.mjs';
 import { setTransformKeyframe, setTransition, transitionForClip } from '../electron/timeline-effects.mjs';
+import { canPlaceOnTrack, extraTrackLimit, getTracks } from '../electron/timeline-tracks.mjs';
 import { TimelineWaveform } from './timeline-waveform.jsx';
 import { PanelDivider, useWorkspaceLayout } from './workspace-layout.jsx';
 
@@ -69,12 +71,7 @@ const desktopBridge = window.cutline ?? {
   onAutomationCommand: () => () => {},
 };
 
-const tracks = [
-  { id: 'overlay-1', name: 'Overlay', icon: Layers3 },
-  { id: 'video-main', name: 'Video', icon: Film },
-  { id: 'captions', name: 'Captions', icon: Scissors },
-  { id: 'audio-1', name: 'Audio', icon: Volume2 },
-];
+const trackIcons = { overlay: Layers3, video: Film, captions: Scissors, audio: Volume2 };
 
 const initialProject = {
   name: 'Untitled project',
@@ -276,6 +273,7 @@ function App() {
   const { project, commit, replace, undo, redo, canUndo, canRedo } = useProjectHistory(
     demoMode ? demoProject : initialProject,
   );
+  const tracks = useMemo(() => getTracks(project), [project]);
   const [selectedClipId, setSelectedClipId] = useState(demoMode ? 'demo-clip-a' : null);
   const [selectedMediaId, setSelectedMediaId] = useState(demoMode ? demoMedia.id : null);
   const [playhead, setPlayhead] = useState(0);
@@ -329,6 +327,7 @@ function App() {
   const selectedClipMedia = selectedClip
     ? project.media.find((media) => media.id === selectedClip.mediaId) ?? null
     : null;
+  const selectedTrackType = tracks.find((track) => track.id === selectedClip?.trackId)?.type;
   const activeMedia = selectedClipMedia ?? selectedMedia;
   const previewTime = Math.min(playhead, project.duration);
   const filteredMedia = project.media.filter((media) => media.name.toLowerCase().includes(search.toLowerCase()));
@@ -571,7 +570,8 @@ function App() {
       update = { transitionIn: setTransition(clip, args.type, args.duration ?? 0.5, project.canvas.frameRate) };
     } else {
       const media = project.media.find((item) => item.id === clip.mediaId);
-      if (!media?.hasVideo || !['video-main', 'overlay-1'].includes(clip.trackId)) {
+      const type = tracks.find((track) => track.id === clip.trackId)?.type;
+      if (!media?.hasVideo || !['video', 'overlay'].includes(type)) {
         throw new Error('Choose a Video or picture overlay clip.');
       }
       if (name === 'setColorGrade') {
@@ -591,7 +591,7 @@ function App() {
       clips: current.clips.map((item) => item.id === clip.id ? { ...item, ...update } : item),
     }));
     return { ok: true, id: clip.id, ...update };
-  }, [commit, project.canvas.frameRate, project.luts, project.media]);
+  }, [commit, project.canvas.frameRate, project.luts, project.media, tracks]);
 
   const updateEffects = (name, args) => {
     try {
@@ -685,6 +685,34 @@ function App() {
     return clip;
   }, [commit]);
 
+  const addTrack = useCallback((type, label) => {
+    if (tracks.length - 4 >= extraTrackLimit) throw new Error('This project has reached its additional track limit.');
+    const base = type === 'overlay' ? 'Overlay' : 'Audio';
+    let number = 2;
+    while (tracks.some(({ name }) => name === `${base} ${number}`)) number += 1;
+    const track = { id: crypto.randomUUID(), name: label?.trim() || `${base} ${number}`, type };
+    commit((current) => ({ ...current, extraTracks: [track, ...(current.extraTracks ?? [])] }));
+    return track;
+  }, [commit, tracks]);
+
+  const moveClipToTrack = useCallback((clip, trackId) => {
+    const track = tracks.find((item) => item.id === trackId);
+    const media = project.media.find((item) => item.id === clip.mediaId);
+    if (!canPlaceOnTrack(clip, media, track?.type)) throw new Error('Choose a track that supports this clip.');
+    if (clip.trackId === trackId) return clip;
+    const next = { ...clip, trackId };
+    if (track.type === 'video' && project.clips.some((item) => item.trackId === trackId &&
+      item.start < clipEnd(clip) - 0.002 && clipEnd(item) > clip.start + 0.002)) {
+      next.start = roundTime(Math.max(...project.clips.filter((item) => item.trackId === trackId).map(clipEnd)));
+    }
+    if (track.type !== 'video') delete next.transitionIn;
+    commit((current) => ({ ...current, clips: current.clips.map((item) => item.id === clip.id ? next : item) }));
+    setIsPlaying(false);
+    setSourcePreview(false);
+    setPlayhead(next.start);
+    return next;
+  }, [commit, project.clips, project.media, tracks]);
+
   const addTimedText = useCallback(({ text, start, duration, layout: textLayout = 'caption' }) => {
     const content = text.trim();
     if (!content) throw new Error('Enter text for the title or caption.');
@@ -701,20 +729,21 @@ function App() {
     });
   }, [insertClip]);
 
-  const addPictureOverlay = useCallback((media, { start, duration = media.duration, position = 'bottom-right' }) => {
+  const addPictureOverlay = useCallback((media, { start, duration = media.duration, position = 'bottom-right', trackId = 'overlay-1' }) => {
     if (!media.hasVideo) throw new Error('Choose a video or image for the picture overlay.');
+    if (!tracks.some((track) => track.id === trackId && track.type === 'overlay')) throw new Error('Choose a picture overlay track.');
     if (!media.isImage && duration > media.duration) throw new Error('The overlay cannot be longer than the source clip.');
     return insertClip({
       id: crypto.randomUUID(),
       mediaId: media.id,
-      trackId: 'overlay-1',
+      trackId,
       name: media.name.replace(/\.[^.]+$/, ''),
       start: roundTime(start),
       sourceStart: 0,
       sourceEnd: roundTime(duration),
       overlayPosition: position,
     });
-  }, [insertClip]);
+  }, [insertClip, tracks]);
 
   const insertCaption = () => {
     addTimedText({ text: 'New caption', start: playhead >= project.duration ? Math.max(0, project.duration - 3) : playhead, duration: 3 });
@@ -1065,9 +1094,16 @@ function App() {
             id: track.id,
             index,
             name: track.name,
-            type: track.id === 'video-main' || track.id === 'overlay-1' ? 'video' : track.id === 'audio-1' ? 'audio' : 'captions',
+            type: track.type === 'overlay' ? 'video' : track.type,
+            role: track.type,
             elementCount: project.clips.filter((clip) => clip.trackId === track.id).length,
           }));
+          break;
+        case 'addTrack':
+          value = addTrack(args.type, args.name);
+          break;
+        case 'moveElementToTrack':
+          value = elementView(moveClipToTrack(findElement(args.id), args.trackId));
           break;
         case 'mediaBin':
           value = project.media.map((media) => ({ ...media, referenced: project.clips.some((clip) => clip.mediaId === media.id) }));
@@ -1124,7 +1160,7 @@ function App() {
         case 'setClipVolume': {
           const element = findElement(args.id);
           const media = project.media.find((item) => item.id === element.mediaId);
-          if (!media?.hasAudio || !['video-main', 'audio-1'].includes(element.trackId)) {
+          if (!media?.hasAudio || !tracks.some((track) => track.id === element.trackId && ['video', 'audio'].includes(track.type))) {
             throw new Error('Select a Video or Audio clip with an audio stream.');
           }
           const volume = args.percent / 100;
@@ -1279,7 +1315,7 @@ function App() {
     } catch (commandError) {
       desktopBridge.respondAutomationCommand({ id, ok: false, error: commandError.message || String(commandError) });
     }
-  }), [addMediaToTimeline, addPictureOverlay, addTimedText, autoBusy, isExporting, recording, automationStatus.enabled, automationStatus.toolCount, canUndo, commit, cutPlan, hasStalePlan, isPlaying, patchClipEffects, playhead, project, projectFile, redo, removeSelectedClip, replace, seekTimeline, selectedClipId, selectedClipMedia, togglePlayback, transcript, transcriptPlan, undo, zoom]);
+  }), [addMediaToTimeline, addPictureOverlay, addTimedText, addTrack, autoBusy, isExporting, moveClipToTrack, recording, automationStatus.enabled, automationStatus.toolCount, canUndo, commit, cutPlan, hasStalePlan, isPlaying, patchClipEffects, playhead, project, projectFile, redo, removeSelectedClip, replace, seekTimeline, selectedClipId, selectedClipMedia, togglePlayback, tracks, transcript, transcriptPlan, undo, zoom]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -1320,9 +1356,9 @@ function App() {
       </a>
       <RecordingDialog recording={recording} />
       <header className="topbar">
-        <div className="brand" aria-label="Cutline home">
-          <span className="brand-mark" aria-hidden="true" />
-          <span>cutline</span>
+        <div className="brand">
+          <img className="brand-mark" src={cutlineLogo} alt="Cutline" width={26} height={26} />
+          <span aria-hidden="true">cutline</span>
         </div>
         <div className="project-identity">
           <input
@@ -1719,12 +1755,11 @@ function App() {
                   <div className="property-heading"><h3>Text</h3></div>
                   <label className="clip-field">
                     <span>Layout</span>
-                    <select value={selectedClip.trackId} onChange={(event) => {
-                      const trackId = event.target.value;
-                      updateSelectedClip(() => ({ trackId }));
-                    }}>
+                    <select value={selectedClip.trackId} onChange={(event) => moveClipToTrack(selectedClip, event.target.value)}>
                       <option value="captions">Caption</option>
-                      <option value="overlay-1">Centered title</option>
+                      {tracks.filter((track) => track.type === 'overlay').map((track) => (
+                        <option value={track.id} key={track.id}>{track.id === 'overlay-1' ? 'Centered title' : `Centered title · ${track.name}`}</option>
+                      ))}
                     </select>
                   </label>
                   <label className="clip-field">
@@ -1772,7 +1807,7 @@ function App() {
                 </div>
               </section>
 
-              {selectedClipMedia?.hasVideo && ['video-main', 'overlay-1'].includes(selectedClip.trackId) && (
+              {selectedClipMedia?.hasVideo && ['video', 'overlay'].includes(selectedTrackType) && (
                 <>
                   <GradeControls key={selectedClip.id + '-grade'} grade={selectedClip.grade}
                     onPreview={(grade) => setGradeDraft({ id: selectedClip.id, grade })}
@@ -1821,14 +1856,22 @@ function App() {
                 </section>
               )}
               {selectedClip.trackId === 'video-main' && selectedClipMedia?.hasVideo && (
-                <button className="secondary-button" type="button" onClick={() => {
-                  updateSelectedClip(() => ({ trackId: 'overlay-1', overlayPosition: 'bottom-right' }));
-                }}>
+                <button className="secondary-button" type="button" onClick={() => moveClipToTrack(selectedClip, 'overlay-1')}>
                   <Layers3 size={16} aria-hidden="true" />
                   Move to picture overlay
                 </button>
               )}
-              {selectedClip.trackId === 'overlay-1' && selectedClipMedia && (
+              {selectedClipMedia && tracks.length > 4 && (
+                <label className="clip-field">
+                  <span>Track</span>
+                  <select aria-label="Clip track" value={selectedClip.trackId} onChange={(event) => moveClipToTrack(selectedClip, event.target.value)}>
+                    {tracks.filter((track) => canPlaceOnTrack(selectedClip, selectedClipMedia, track.type)).map((track) => (
+                      <option value={track.id} key={track.id}>{track.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selectedTrackType === 'overlay' && selectedClipMedia && (
                 <section className="property-section">
                   <div className="property-heading"><h3>Picture overlay</h3></div>
                   <label className="clip-field">
@@ -1854,7 +1897,7 @@ function App() {
                   </button>
                 </section>
               )}
-              {selectedClipMedia?.hasAudio && selectedClip.trackId !== 'overlay-1' && (
+              {selectedClipMedia?.hasAudio && selectedTrackType !== 'overlay' && (
                 <section className="property-section">
                   <div className="property-heading"><h3>Audio</h3></div>
                   <label className="clip-field">
@@ -1879,12 +1922,13 @@ function App() {
                   </label>
                 </section>
               )}
-              {selectedClipMedia?.hasVideo && ['video-main', 'overlay-1'].includes(selectedClip.trackId) && (
+              {selectedClipMedia?.hasVideo && ['video', 'overlay'].includes(selectedTrackType) && (
                 <>
                 <ClipEffects key={selectedClip.id} clip={selectedClip} playhead={playhead} frameRate={project.canvas.frameRate}
                   onTransition={(type, duration) => updateEffects('setTransition', { type, duration })}
                   onKeyframe={(time, values) => updateEffects('setTransformKeyframe', { time, ...values })}
                   onRemoveKeyframe={(time) => updateEffects('removeTransformKeyframe', { time })}
+                  onSeek={seekTimeline}
                 />
                 </>
               )}
@@ -2046,7 +2090,14 @@ function App() {
 
         <div className="timeline-scroll" tabIndex={0} aria-label="Timeline tracks" inert={autoBusy}>
             <div className="timeline-content" style={{ '--timeline-content-width': `${timelineWidth}px` }}>
-              <div className="track-label ruler-label" aria-hidden="true">Tracks</div>
+              <div className="track-label ruler-label">
+                <select className="add-track" aria-label="Add track" value="" disabled={tracks.length >= 4 + extraTrackLimit}
+                  onChange={(event) => addTrack(event.target.value)}>
+                  <option value="" disabled>Add track</option>
+                  <option value="overlay">Overlay</option>
+                  <option value="audio">Audio</option>
+                </select>
+              </div>
               <div className="ruler"
                 onPointerDown={(event) => {
                   if (event.button !== 0 || !event.isPrimary) return;
@@ -2076,11 +2127,20 @@ function App() {
                 </div>
               </div>
 
-              {tracks.map(({ id, name, icon: TrackIcon }) => (
+              {tracks.map(({ id, name, type }) => {
+                const TrackIcon = trackIcons[type];
+                const empty = !project.clips.some((clip) => clip.trackId === id);
+                return (
                 <Fragment key={id}>
-                  <div className="track-label" aria-hidden="true">
-                    <TrackIcon size={15} />
-                    <span>{name}</span>
+                  <div className="track-label">
+                    <TrackIcon size={15} aria-hidden="true" />
+                    <span title={name}>{name}</span>
+                    {empty && project.extraTracks?.some((track) => track.id === id) && (
+                      <button className="remove-track" type="button" title={`Remove ${name} track`} aria-label={`Remove ${name} track`}
+                        onClick={() => commit((current) => ({ ...current, extraTracks: current.extraTracks.filter((track) => track.id !== id) }))}>
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 <div
                   className="track-lane"
@@ -2126,7 +2186,7 @@ function App() {
                             setPlayhead(clip.start);
                           }}
                         >
-                          {media?.hasAudio && clip.trackId !== 'overlay-1' && (
+                          {media?.hasAudio && type !== 'overlay' && (
                             <TimelineWaveform media={media} sourceStart={clip.sourceStart} sourceEnd={clip.sourceEnd} readPeaks={desktopBridge.readPeaks} />
                           )}
                           {clip.transitionIn && (
@@ -2142,7 +2202,7 @@ function App() {
                         </button>
                       );
                     })}
-                  {!project.clips.some((clip) => clip.trackId === id) && id === 'video-main' && (
+                  {empty && id === 'video-main' && (
                     <button className="lane-empty" type="button" onClick={importMedia}>
                       Import a clip to build the cut
                     </button>
@@ -2150,7 +2210,8 @@ function App() {
                   <div className="playhead" style={{ transform: `translateX(${playhead * pixelsPerSecond}px)` }} aria-hidden="true" />
                 </div>
                 </Fragment>
-              ))}
+                );
+              })}
             </div>
         </div>
       </section>

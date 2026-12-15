@@ -67,6 +67,9 @@ test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositi
     const page = await editor.firstWindow();
     const rendererErrors = [];
     page.on('pageerror', (error) => rendererErrors.push(error.message));
+    const logo = page.getByRole('img', { name: 'Cutline', exact: true });
+    await logo.waitFor({ state: 'visible' });
+    await logo.evaluate((image) => image.decode());
     const importButton = page.getByRole('button', { name: 'Import media', exact: true }).first();
     // Check both single-tool failures before allowing the real media import.
     for (const [present, missing] of [['ffmpeg', 'FFprobe'], ['ffprobe', 'FFmpeg']]) {
@@ -134,20 +137,24 @@ test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositi
     await audioClip.locator('canvas.clip-waveform').waitFor({ state: 'visible' });
     await page.getByRole('spinbutton', { name: 'Clip volume (%)' }).fill('60');
     await page.getByRole('spinbutton', { name: 'Clip volume (%)' }).press('Enter');
+    await page.getByLabel('Add track', { exact: true }).selectOption('audio');
+    await page.getByRole('group', { name: 'Audio 2 track' }).waitFor({ state: 'attached', timeout: 5000 });
+    await page.getByRole('combobox', { name: 'Clip track', exact: true }).selectOption({ label: 'Audio 2' });
+    await page.getByRole('group', { name: 'Audio 2 track' }).getByRole('button', { name: /Score/ }).waitFor();
 
     await page.getByRole('group', { name: 'Video track' }).getByRole('button', { name: /Red picture/ }).click();
     await page.getByRole('button', { name: 'Move to picture overlay' }).click();
     await page.getByLabel('Position on canvas').selectOption('top-left');
     const earlier = page.getByRole('button', { name: 'Move clip earlier' });
-    for (let step = 0; step < 10; step += 1) await earlier.press('Enter');
+    for (let step = 0; step < 10; step += 1) await earlier.click();
     await page.getByRole('button', { name: 'Seek to 1 seconds' }).press('Enter');
+    await page.locator('.canvas-overlay[data-position="top-left"] img').waitFor({ state: 'attached' });
+    await page.locator('audio.canvas-audio').waitFor({ state: 'attached' });
     await page.getByRole('button', { name: 'Add text' }).click();
     const text = page.getByRole('textbox', { name: 'Text on video' });
     await text.fill('100% ready');
     await text.press('Tab');
     assert.equal(await page.locator('.canvas-text').innerText(), '100% ready');
-    assert.equal(await page.locator('.canvas-overlay[data-position="top-left"] img').count(), 1);
-    assert.equal(await page.locator('audio.canvas-audio').count(), 1);
 
     await page.getByRole('button', { name: 'Play', exact: true }).click();
     await page.getByRole('button', { name: 'Pause', exact: true }).click();
@@ -212,7 +219,9 @@ test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositi
       const image = bin.items.find((item) => item.name === 'Red picture.png');
       const { clip: overlay } = await callTool('addOverlay', { mediaId: image.id, start: 1, duration: 1, position: 'center' });
       assert.equal(overlay.overlayPosition, 'center');
-      const elements = await callTool('elements', { trackId: 'audio-1' });
+      const tracks = await callTool('tracks', {});
+      const scoreTrack = tracks.items.find((track) => track.name === 'Audio 2');
+      const elements = await callTool('elements', { trackId: scoreTrack.id });
       await callTool('setClipVolume', { id: elements.items[0].id, percent: 25 });
       await editor.evaluate(({ dialog }, projectFile) => {
         dialog.showSaveDialog = async () => ({ canceled: false, filePath: projectFile });
@@ -374,7 +383,9 @@ test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositi
         await callTool('importToMediaBin', { path: alphaPicture });
         const withAlpha = await callTool('mediaBin', {});
         const halfBlue = withAlpha.items.find((item) => item.name === 'Half blue.png');
-        await callTool('addOverlay', { mediaId: halfBlue.id, start: 0.5, duration: 1, position: 'center' });
+        const pictureTrack = await callTool('addTrack', { type: 'overlay', name: 'Graphics' });
+        const { clip: graphics } = await callTool('addOverlay', { mediaId: halfBlue.id, start: 0.5, duration: 1, position: 'center' });
+        await callTool('moveElementToTrack', { id: graphics.id, trackId: pictureTrack.id });
         for (const processing of ['auto', 'cpu']) {
           const output = path.join(scratch, 'LUT ' + processing + '.mp4');
           const result = await callTool('export', { path: output, encoder: 'cpu', processing }, 90_000);
@@ -394,6 +405,18 @@ test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositi
           const [r, g, b] = sampleAt(0.8);
           assert.ok(g > 80 && g < 175 && b > 80 && b < 175 && r < 35, 'The overlay must preserve its partial alpha: ' + [r, g, b]);
         }
+        await callTool('setTransformKeyframe', { id: graphics.id, time: 0.5, x: 0, y: 0, scale: 100, easing: 'hold' });
+        await callTool('setTransformKeyframe', { id: graphics.id, time: 1, x: 45, y: 0, scale: 100 });
+        const easedOutput = path.join(scratch, 'Held overlay.mp4');
+        await callTool('export', { path: easedOutput, encoder: 'cpu', processing: 'cpu' }, 90_000);
+        const heldPixel = (time) => pixel(execFileSync('ffmpeg', ['-v', 'error', '-ss', String(time), '-i', easedOutput,
+          '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'], { windowsHide: true, timeout: 12_000 }), 160, 90);
+        assert.ok(heldPixel(0.9)[2] > 80, 'Hold keeps the overlay centered before its next keyframe.');
+        assert.ok(heldPixel(1.2)[2] < 35, 'The overlay moves away from center at its next keyframe.');
+        await callTool('setTransformKeyframe', { id: graphics.id, time: 1.5, x: 45, y: 0, scale: 100 });
+        await callTool('selectById', { id: graphics.id });
+        await page.getByRole('combobox', { name: 'Saved keyframe' }).selectOption({ label: '1 s' });
+        await page.getByRole('button', { name: 'Update keyframe', exact: true }).waitFor();
         const portableProject = path.join(scratch, 'Portable LUT.cutline');
         await editor.evaluate(({ dialog }, file) => {
           dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
@@ -403,7 +426,7 @@ test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositi
         await page.getByText('Saved locally', { exact: true }).waitFor({ state: 'attached' });
         await fs.unlink(cube);
         await page.getByRole('button', { name: 'Open project' }).click();
-        await page.getByRole('group', { name: 'Overlay track' }).getByRole('button', { name: /Half blue/ }).waitFor();
+        await page.getByRole('group', { name: 'Graphics track' }).getByRole('button', { name: /Half blue/ }).waitFor();
         assert.equal((await callTool('listLuts', {})).items[0].id, luts.items[0].id);
         const reopenedScopes = await callTool('getColorScopes', { id: 'before', time: 0 });
         assert.deepEqual(reopenedScopes.histogram, scopes.histogram);

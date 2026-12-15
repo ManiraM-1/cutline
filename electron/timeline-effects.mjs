@@ -3,6 +3,7 @@ const clipLength = (clip) => clip.sourceEnd - clip.sourceStart;
 export const defaultTransform = { x: 0, y: 0, scale: 100 };
 export const transitionTypes = ['dissolve', 'dip-to-black'];
 export const keyframeLimit = 24;
+export const easingModes = ['linear', 'ease-in', 'ease-out', 'ease-in-out', 'hold'];
 
 const fields = { x: [-100, 100], y: [-100, 100], scale: [25, 250] };
 
@@ -18,6 +19,7 @@ export function validateKeyframes(frames = []) {
         throw new Error('Keyframe ' + field + ' is out of range.');
       }
     }
+    if (frame.easing !== undefined && !easingModes.includes(frame.easing)) throw new Error('Choose a supported keyframe easing.');
   }
   return frames;
 }
@@ -27,8 +29,10 @@ export function setTransformKeyframe(clip, timelineTime, transform) {
   if (!Number.isFinite(timelineTime) || timelineTime < clip.start - 0.001 ||
       timelineTime > clip.start + duration + 0.001) throw new Error('Place the keyframe inside the selected clip.');
   const time = round(Math.max(clip.sourceStart, Math.min(clip.sourceEnd, clip.sourceStart + timelineTime - clip.start)));
+  const existing = clip.keyframes?.find((frame) => frame.time === time);
+  const { x, y, scale, easing = existing?.easing } = transform;
   const frames = (clip.keyframes ?? []).filter((frame) => frame.time !== time);
-  frames.push({ time, x: transform.x, y: transform.y, scale: transform.scale });
+  frames.push({ time, x, y, scale, ...(easing === undefined ? {} : { easing }) });
   frames.sort((a, b) => a.time - b.time);
   return validateKeyframes(frames);
 }
@@ -40,12 +44,35 @@ export function transformAt(frames, time) {
   if (right < 0) return frames.at(-1);
   const previous = frames[right - 1];
   const next = frames[right];
-  const ratio = (time - previous.time) / (next.time - previous.time);
+  if (time === next.time) return next;
+  const t = (time - previous.time) / (next.time - previous.time);
+  const ratio = easingProgress(previous.easing, t);
   return {
     x: previous.x + ratio * (next.x - previous.x),
     y: previous.y + ratio * (next.y - previous.y),
     scale: previous.scale + ratio * (next.scale - previous.scale),
   };
+}
+
+function easingProgress(easing, t) {
+  switch (easing) {
+    case 'ease-in': return t * t;
+    case 'ease-out': return t * (2 - t);
+    case 'ease-in-out': return t * t * (3 - 2 * t);
+    case 'hold': return 0;
+    default: return t;
+  }
+}
+
+export function easingExpression(easing, t) {
+  // FFmpeg's evaluator uses the same curves over the normalized interval.
+  switch (easing) {
+    case 'ease-in': return `pow(${t},2)`;
+    case 'ease-out': return `1-pow(1-${t},2)`;
+    case 'ease-in-out': return `pow(${t},2)*(3-2*${t})`;
+    case 'hold': return '0';
+    default: return t;
+  }
 }
 
 export function transitionForClip(clip, frameRate) {

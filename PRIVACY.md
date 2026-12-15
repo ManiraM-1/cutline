@@ -1,18 +1,18 @@
 # Cutline privacy notice
 
-This notice describes the Cutline 0.4 Windows desktop app.
+This notice describes the Cutline 0.5 Windows alpha.
 
 ## Local editing and storage
 
 Cutline processes imported video and audio on your computer for previews, pause detection, and MP4 export. You can use the built-in editor and pause removal offline, without a Cutline account.
 
-- A saved `.cutline` project contains timeline edits, media metadata, and absolute paths to the source files. Those paths can reveal names and folder locations. Check the project file before sharing it.
+- A saved `.cutline` project contains timeline edits, media metadata, and absolute paths to source files. It also stores any captions, timed transcript text, and imported color LUTs used in the project. Review these details before sharing a project file.
 - Cutline saves exports where you choose. When a connected AI client saves a project for the first time, Cutline can save it in the app’s local data folder.
 - Cutline keeps workspace preferences, the AI connection setting, and its access token in local app data. You can delete project files and exports from the folders where they were saved.
 
 ## Offline captions
 
-When you select **Set up captions**, Cutline downloads the speech runtime from GitHub and the model from Hugging Face into local app data. This request downloads setup files. The app transcribes footage on your computer and stores the editable caption text in your project when you save it. The temporary audio used for transcription is removed when the job ends.
+When you select **Set up captions**, Cutline downloads the speech runtime from GitHub and the model from Hugging Face into local app data. After setup, caption generation and transcript editing run on your computer. Temporary audio used for transcription is removed when the job ends. Saving the project retains the captions and timed transcript so you can reopen and edit them.
 
 ## Screen, webcam, and microphone recordings
 
@@ -22,7 +22,7 @@ Recording begins after you approve a source in Cutline and select **Start record
 
 **Connect AI** is off on a fresh install. When enabled, Cutline runs a local Model Context Protocol (MCP) server on `127.0.0.1` and requires a bearer token.
 
-A client with the token can request project details, local media paths, sampled video frames, and analysis results. It can also ask Cutline to edit, save, or export. Share the token only with a client you trust. A client that uses an online AI provider may send those results to that provider. The client’s and provider’s privacy terms apply.
+A client with the token can request project details, local media paths, sampled video frames, timed transcript text, and analysis results. It can also ask Cutline to edit, save, or export. Share the token only with a client you trust. A client that uses an online AI provider may send those results to that provider. The client’s and provider’s privacy terms apply.
 
 Switching **Connect AI** off stops Cutline’s server. Copies already shared are handled by the client or its provider.
 
