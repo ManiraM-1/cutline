@@ -4,7 +4,7 @@ Cutline is a local-first Windows editor for turning talking footage into a rough
 
 ## Run locally
 
-Use Windows x64 and Node.js 22.12 or later. Install FFmpeg and FFprobe on `PATH` to test the native media workflow.
+Use Windows x64 and Node.js 22 LTS (22.22.2 or newer). Install FFmpeg and FFprobe on `PATH` to test the native media workflow.
 
 ```powershell
 npm ci

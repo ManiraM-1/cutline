@@ -61,7 +61,7 @@ npm test
 npm run dev
 ```
 
-Use Node.js 22.12 or later for development. To explore the renderer with synthetic footage, run `npm run demo` and open `http://127.0.0.1:5173/?demo=1`.
+Use Node.js 22 LTS (22.22.2 or newer) for development. To explore the renderer with synthetic footage, run `npm run demo` and open `http://127.0.0.1:5173/?demo=1`.
 
 Build the Windows x64 application folder:
 
