@@ -8,7 +8,7 @@
   "main": "electron/main.cjs",
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
@@ -29,7 +29,7 @@
     "concurrently": "latest",
     "cross-env": "latest",
     "electron": "latest",
-    "electron-builder": "latest",
+    "electron-builder": "27.0.0-alpha.17",
     "eslint": "latest",
     "eslint-plugin-react-hooks": "latest",
     "eslint-plugin-react-refresh": "latest",
@@ -42,29 +42,39 @@
     "vite": "latest",
     "wait-on": "latest"
   },
+  "overrides": {
+    "@electron/rebuild": {
+      "node-gyp": "13.2.0"
+    }
+  },
   "build": {
     "appId": "studio.cutline.editor",
     "productName": "Cutline",
-    "asar": true,
-    "asarUnpack": ["node_modules/onnxruntime-node/bin/**/*"],
-    "npmRebuild": false,
+    "asar": {
+      "unpack": ["node_modules/onnxruntime-node/bin/**/*"]
+    },
+    "nativeModules": {
+      "npmRebuild": false
+    },
     "directories": {
       "output": "release"
     },
-    "files": [
-      "dist/**/*",
-      "electron/**/*",
-      "package.json",
-      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**/*",
-      "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
-      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*",
-      "!node_modules/onnxruntime-node/bin/napi-v6/win32/x64/{DirectML,dxcompiler}.dll"
-    ],
-    "extraFiles": [
-      { "from": "LICENSE", "to": "LICENSE.txt" },
-      { "from": "THIRD_PARTY_NOTICES.md", "to": "THIRD_PARTY_NOTICES.md" },
-      { "from": "licenses", "to": "licenses" }
-    ],
+    "fileOptions": {
+      "files": [
+        "dist/**/*",
+        "electron/**/*",
+        "package.json",
+        "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**/*",
+        "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*",
+        "!node_modules/onnxruntime-node/bin/napi-v6/win32/x64/{DirectML,dxcompiler}.dll"
+      ],
+      "extraFiles": [
+        { "from": "LICENSE", "to": "LICENSE.txt" },
+        { "from": "THIRD_PARTY_NOTICES.md", "to": "THIRD_PARTY_NOTICES.md" },
+        { "from": "licenses", "to": "licenses" }
+      ]
+    },
     "win": {
       "icon": "docs/assets/cutline-logo.png",
       "target": [
