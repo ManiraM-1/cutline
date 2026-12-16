@@ -106,6 +106,8 @@ Run automatic pause removal while the project has non-overlapping clips on the V
 
 The speech download is verified before installation. Transcription runs locally with [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.8.4) and the [Whisper base model](https://huggingface.co/ggerganov/whisper.cpp). Internet access is needed for initial setup.
 
+Select **Export SRT** to save the current captions as a separate UTF-8 subtitle file. The export uses the captions’ edited timeline positions and text.
+
 Open **Transcript** after generating captions. Select timed speech passages and choose **Remove selected passages** to remove them across the timeline, close the gaps, and keep the other tracks aligned. Undo restores the entire edit. Generate captions again if a new trim or move changes the Video track.
 
 ## Grade, record, and export on Windows

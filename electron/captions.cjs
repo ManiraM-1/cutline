@@ -74,6 +74,23 @@ function readCaptions(srt, duration) {
   return subtitles;
 }
 
+function writeSrt(clips) {
+  const format = (milliseconds) => {
+    const seconds = Math.floor(milliseconds / 1000);
+    const clock = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+    return clock.map((part) => String(part).padStart(2, '0')).join(':') + ',' + String(milliseconds % 1000).padStart(3, '0');
+  };
+  const cues = clips.filter((clip) => clip.kind === 'text' && clip.trackId === 'captions')
+    .map((clip) => ({
+      start: Math.round(clip.start * 1000),
+      end: Math.round((clip.start + (clip.sourceEnd - clip.sourceStart)) * 1000),
+      text: String(clip.text ?? clip.name ?? '').replace(/\0/g, '').trim().replace(/\r\n?/g, '\n').replace(/\n(?:[^\S\n]*\n)+/g, '\n'),
+    }))
+    .filter(({ start, end, text }) => Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end > start && text)
+    .sort((a, b) => a.start - b.start);
+  return cues.map(({ start, end, text }, i) => `${i + 1}\n${format(start)} --> ${format(end)}\n${text}\n`).join('\n');
+}
+
 function captionAudio(timeline) {
   const clips = timeline.main.filter((clip) => clip.media.hasAudio && clip.volume > 0);
   if (!clips.length) throw new Error('Add an audible clip to the Video track before generating captions.');
@@ -198,4 +215,4 @@ function createCaptionsService({ folder, fetch, allowMedia, onState, apply }) {
   return { status, setup, generate, cancel: () => controller?.abort() };
 }
 
-module.exports = { createCaptionsService, readCaptions };
+module.exports = { createCaptionsService, readCaptions, writeSrt };

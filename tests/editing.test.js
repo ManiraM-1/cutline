@@ -11,6 +11,17 @@ import { canPlaceOnTrack, getTracks, overlayOrder } from '../electron/timeline-t
 
 const { removePauses, validateTimeline } = autoEdit;
 
+test('SRT uses edited timeline times and includes only caption clips', () => {
+  const caption = { trackId: 'captions', kind: 'text', sourceStart: 2, sourceEnd: 3.25 };
+  const srt = captions.writeSrt([
+    { ...caption, start: 3600.001, text: '你好\n\nworld' },
+    { ...caption, start: 0, text: 'Title', trackId: 'overlay-1' },
+    { ...caption, start: 59.9996, text: 'First' },
+  ]);
+  assert.equal(srt, '1\n00:01:00,000 --> 00:01:01,250\nFirst\n\n2\n01:00:00,001 --> 01:00:01,251\n你好\nworld\n');
+  assert.equal(captions.writeSrt([]), '');
+});
+
 function projectWithTwoClips() {
   return {
     canvas: { frameRate: 30 },

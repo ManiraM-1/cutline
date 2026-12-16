@@ -9,7 +9,7 @@ const { removePauses, validateTimeline } = require('./auto-edit.cjs');
 const { buildTimeline, makeExportArgs, exportCanvas } = require('./export.cjs');
 const { readColorScopes } = require('./color-render.cjs');
 const { maxLutBytes, parseCube } = require('./lut.mjs');
-const { createCaptionsService } = require('./captions.cjs');
+const { createCaptionsService, writeSrt } = require('./captions.cjs');
 const { createRecordingService } = require('./recording.cjs');
 const { selectProcessing, processingOnCpu, processingInfo } = require('./video-processing.cjs');
 const { selectEncoder, softwareEncoder, encoderInfo } = require('./video-encoder.cjs');
@@ -191,15 +191,19 @@ ipcMain.handle('media:waveform', (_event, filePath, duration) => {
   return audioPeaks(filePath, duration);
 });
 
-async function saveProjectFile(filePath, project) {
-  requireLocalPath(filePath, new Set(['.cutline']));
+async function writeLocalTextFile(filePath, text) {
   const staged = path.join(path.dirname(filePath), '.cutline-' + crypto.randomUUID() + '.tmp');
   try {
-    await fs.writeFile(staged, JSON.stringify({ schemaVersion: 1, project }, null, 2), { encoding: 'utf8', flag: 'wx', flush: true });
+    await fs.writeFile(staged, text, { encoding: 'utf8', flag: 'wx', flush: true });
     await fs.rename(staged, filePath);
   } finally {
     await fs.unlink(staged).catch(() => {});
   }
+}
+
+async function saveProjectFile(filePath, project) {
+  requireLocalPath(filePath, new Set(['.cutline']));
+  await writeLocalTextFile(filePath, JSON.stringify({ schemaVersion: 1, project }, null, 2));
 }
 
 ipcMain.handle('project:save', async (_event, project) => {
@@ -430,6 +434,19 @@ ipcMain.handle('captions:status', () => captions.status());
 ipcMain.handle('captions:setup', () => captions.setup());
 ipcMain.handle('captions:generate', () => generateCaptions());
 ipcMain.handle('captions:cancel', () => captions.cancel());
+ipcMain.handle('captions:export-srt', async (_event, project) => {
+  const data = writeSrt(project.clips);
+  if (!data) throw new Error('Add a caption to the timeline before exporting subtitles.');
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export subtitles',
+    defaultPath: 'Cutline captions.srt',
+    filters: [{ name: 'SubRip subtitles', extensions: ['srt'] }],
+  });
+  if (result.canceled || !result.filePath) return null;
+  requireLocalPath(result.filePath, new Set(['.srt']));
+  await writeLocalTextFile(result.filePath, data);
+  return result.filePath;
+});
 
 function recordingHandler(channel, handler) {
   ipcMain.handle(channel, (event, ...args) => {

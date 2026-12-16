@@ -296,6 +296,7 @@ function App() {
   const [autoEdit, setAutoEdit] = useState({ phase: 'idle' });
   const [captionState, setCaptionState] = useState({ phase: 'idle', ready: false });
   const [captionActionPending, setCaptionActionPending] = useState(false);
+  const [subtitleSave, setSubtitleSave] = useState({ pending: false, path: null });
   const captionBusy = captionActionPending || ['setup', 'transcribing'].includes(captionState.phase);
   const autoEditRunning = useRef(false);
   const [automationStatus, setAutomationStatus] = useState({ available: false, enabled: false, toolCount: 0 });
@@ -848,6 +849,7 @@ function App() {
   }, []);
 
   const startCaptions = async () => {
+    setSubtitleSave({ pending: false, path: null });
     setExportResult(null);
     setError(null);
     setCaptionActionPending(true);
@@ -861,12 +863,26 @@ function App() {
     }
   };
 
+  const exportSubtitles = async () => {
+    setError(null);
+    setSubtitleSave({ pending: true, path: null });
+    try {
+      const path = await desktopBridge.exportSubtitles(project);
+      if (path) setExportResult(null);
+      setSubtitleSave({ pending: false, path });
+    } catch (subtitleError) {
+      setSubtitleSave({ pending: false, path: null });
+      setError(subtitleError.message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
+    }
+  };
+
   let captionFeedback = captionState.message ?? '';
   if (captionState.phase === 'setup') captionFeedback = 'Downloading offline caption files…';
   if (captionState.phase === 'transcribing') captionFeedback = captionState.progress
     ? 'Transcribing speech… ' + Math.floor(captionState.progress * 100) + '%'
     : 'Preparing audio for local transcription…';
   if (captionState.phase === 'canceled') captionFeedback = 'Caption job canceled.';
+  if (subtitleSave.path && !captionBusy) captionFeedback = 'SRT subtitles saved.';
 
   const stats = autoEdit.stats;
   let autoEditStatus = '';
@@ -2033,6 +2049,12 @@ function App() {
             </button>
             <button type="button" className="secondary-button" disabled={!hasVideo || autoBusy}
               onClick={() => { setIsPlaying(false); setTranscriptOpen(true); }}>Transcript</button>
+            {window.cutline && project.clips.some((clip) => clip.trackId === 'captions' && clip.kind === 'text') && (
+              <button type="button" className="secondary-button caption-control" aria-label="Export SRT subtitles" title="Export SRT subtitles"
+                disabled={subtitleSave.pending || captionBusy || autoBusy} onClick={exportSubtitles}>
+                <Download size={16} aria-hidden="true" /><span>Export SRT</span>
+              </button>
+            )}
           </div>
           <div className={`timeline-status${captionFeedback || autoEditStatus || exportResult || layeredEdit ? ' has-auto-status' : ''}`}>
             {exportResult ? (
@@ -2047,7 +2069,7 @@ function App() {
               </div>
             ) : captionFeedback ? (
               <div className="auto-edit-feedback">
-                <p role={captionState.phase === 'failed' ? 'alert' : 'status'} title={captionFeedback}>{captionFeedback}</p>
+                <p role={captionState.phase === 'failed' && !subtitleSave.path ? 'alert' : 'status'} title={subtitleSave.path ?? captionFeedback}>{captionFeedback}</p>
                 {captionBusy && <button type="button" className="text-button" onClick={() => desktopBridge.cancelCaptions()}>Cancel captions</button>}
               </div>
             ) : layeredEdit ? (

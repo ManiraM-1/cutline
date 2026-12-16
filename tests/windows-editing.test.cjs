@@ -156,6 +156,17 @@ test('Cutline exports layered edits, transcripts, LUTs, and GPU or CPU compositi
     await text.press('Tab');
     assert.equal(await page.locator('.canvas-text').innerText(), '100% ready');
 
+    const subtitles = path.join(scratch, 'Captions.srt');
+    await editor.evaluate(({ dialog }, file) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
+    }, subtitles);
+    await page.getByRole('button', { name: 'Export SRT subtitles' }).click();
+    await page.getByRole('status').getByText('SRT subtitles saved.').waitFor();
+    assert.equal(await fs.readFile(subtitles, 'utf8'), '1\n00:00:01,000 --> 00:00:04,000\n100% ready\n');
+    await editor.evaluate(({ dialog }, file) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
+    }, layeredOutput);
+
     await page.getByRole('button', { name: 'Play', exact: true }).click();
     await page.getByRole('button', { name: 'Pause', exact: true }).click();
     await page.getByRole('button', { name: 'Seek to 1 seconds' }).press('Enter');
