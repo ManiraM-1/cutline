@@ -7,8 +7,20 @@ import { applyCutPlan, createCutPlan } from '../src/cut-plan.js';
 import { gradeFilter, normalizeGrade } from '../electron/color-grade.mjs';
 import captions from '../electron/captions.cjs';
 import { outgoingSource, setTransformKeyframe, setTransition, transformAt } from '../electron/timeline-effects.mjs';
+import { canPlaceOnTrack, getTracks, overlayOrder } from '../electron/timeline-tracks.mjs';
 
 const { removePauses, validateTimeline } = autoEdit;
+
+test('SRT uses edited timeline times and includes only caption clips', () => {
+  const caption = { trackId: 'captions', kind: 'text', sourceStart: 2, sourceEnd: 3.25 };
+  const srt = captions.writeSrt([
+    { ...caption, start: 3600.001, text: '你好\n\nworld' },
+    { ...caption, start: 0, text: 'Title', trackId: 'overlay-1' },
+    { ...caption, start: 59.9996, text: 'First' },
+  ]);
+  assert.equal(srt, '1\n00:01:00,000 --> 00:01:01,250\nFirst\n\n2\n01:00:00,001 --> 01:00:01,251\n你好\nworld\n');
+  assert.equal(captions.writeSrt([]), '');
+});
 
 function projectWithTwoClips() {
   return {
@@ -99,6 +111,29 @@ test('incoming transitions use source handles or hold the final frame without mo
   const held = outgoingSource(clip, { duration: 8 }, 15, 0.5, 30);
   assert.ok(Math.abs(held.sourceStart - (8 - 1 / 30)) < 0.001);
   assert.equal(held.sourceEnd, 8);
+});
+
+test('easing controls the outgoing keyframe segment and hold changes exactly at the next key', () => {
+  const clip = { start: 10, sourceStart: 3, sourceEnd: 9 };
+  const end = { time: 7, x: 80, y: -40, scale: 140 };
+  for (const [easing, expected] of [['linear', 20], ['ease-in', 5], ['ease-out', 35], ['ease-in-out', 12.5], ['hold', 0]]) {
+    const keyframes = setTransformKeyframe({ ...clip, keyframes: [end] }, 10, { x: 0, y: 0, scale: 100, easing });
+    assert.equal(transformAt(keyframes, 4).x, expected, easing);
+    assert.equal(transformAt(keyframes, 7).x, 80, easing);
+    assert.equal(setTransformKeyframe({ ...clip, keyframes }, 10, { x: 1, y: 1, scale: 100 })[0].easing, easing);
+  }
+});
+
+test('additional tracks preserve legacy ids, overlay order, and media constraints', () => {
+  const top = { id: 'top', name: 'Watermark', type: 'overlay' };
+  const score = { id: 'score', name: 'Music', type: 'audio' };
+  assert.deepEqual(getTracks({}).map(({ id }) => id), ['overlay-1', 'video-main', 'captions', 'audio-1']);
+  const tracks = getTracks({ extraTracks: [top, score, { ...score, name: 'Duplicate' }] });
+  assert.deepEqual(tracks.map(({ id }) => id), ['top', 'overlay-1', 'video-main', 'captions', 'audio-1', 'score']);
+  assert.deepEqual([...overlayOrder(tracks).keys()], ['overlay-1', 'top']);
+  assert.equal(canPlaceOnTrack({}, { hasAudio: true }, 'audio'), true);
+  assert.equal(canPlaceOnTrack({}, { hasVideo: true }, 'audio'), false);
+  assert.equal(canPlaceOnTrack({ kind: 'text' }, null, 'overlay'), true);
 });
 
 test('offline caption parsing keeps Unicode text and clips cues to the available audio', () => {

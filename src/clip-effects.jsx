@@ -3,7 +3,7 @@ import { transformAt } from '../electron/timeline-effects.mjs';
 
 const round = (value) => Math.round(value * 1000) / 1000;
 
-export function ClipEffects({ clip, playhead, frameRate, onTransition, onKeyframe, onRemoveKeyframe }) {
+export function ClipEffects({ clip, playhead, frameRate, onTransition, onKeyframe, onRemoveKeyframe, onSeek }) {
   const duration = clip.sourceEnd - clip.sourceStart;
   const transition = clip.transitionIn;
   const [time, setTime] = useState(() => round(Math.max(0, Math.min(duration, playhead - clip.start))));
@@ -57,7 +57,11 @@ export function ClipEffects({ clip, playhead, frameRate, onTransition, onKeyfram
           <label className="clip-field">
             <span>Saved keyframe</span>
             <select value={key?.time ?? ''} onChange={(event) => {
-              if (event.target.value) selectTime(Number(event.target.value) - clip.sourceStart);
+              if (event.target.value) {
+                const local = Number(event.target.value) - clip.sourceStart;
+                selectTime(local);
+                onSeek(round(clip.start + Math.min(local, duration - 0.001)));
+              }
             }}>
               <option value="">New time</option>
               {visibleFrames.map((frame) => (
@@ -84,12 +88,23 @@ export function ClipEffects({ clip, playhead, frameRate, onTransition, onKeyfram
             </label>
           ))}
         </div>
+        <label className="clip-field">
+          <span>Motion to next keyframe</span>
+          <select value={values.easing ?? 'linear'} onChange={(event) => setValues({ ...values, easing: event.target.value })}>
+            <option value="linear">Linear</option>
+            <option value="ease-in">Ease in</option>
+            <option value="ease-out">Ease out</option>
+            <option value="ease-in-out">Ease in and out</option>
+            <option value="hold">Hold</option>
+          </select>
+        </label>
         <div className="effect-actions">
           <button className="secondary-button small-button" type="button" onClick={() => selectTime(playhead - clip.start)}>Use playhead</button>
           <button className="secondary-button small-button" type="button" onClick={() => onKeyframe(clip.start + time, {
             x: values.x === '' ? NaN : Number(values.x),
             y: values.y === '' ? NaN : Number(values.y),
             scale: values.scale === '' ? NaN : Number(values.scale),
+            easing: values.easing ?? 'linear',
           })}>{key ? 'Update keyframe' : 'Add keyframe'}</button>
           {key && <button className="secondary-button small-button" type="button" onClick={() => onRemoveKeyframe(clip.start + time)}>Remove keyframe</button>}
         </div>

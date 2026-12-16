@@ -7,12 +7,12 @@ const processingOnCpu = { decode: false, composite: false };
 let openclProbe;
 
 function canDecodeOnGpu(clip) {
-  return ['video-main', 'overlay-1'].includes(clip.trackId) && !clip.media?.isImage &&
+  return ['video', 'overlay'].includes(clip.trackType) && !clip.media?.isImage &&
     clip.media?.videoCodec === 'h264' && (!clip.media.pixelFormat || ['yuv420p', 'yuvj420p', 'nv12'].includes(clip.media.pixelFormat));
 }
 
 function canCompositeOnGpu(clip) {
-  return clip.trackId === 'overlay-1' && Boolean(clip.media) && !clip.keyframes.length;
+  return clip.trackType === 'overlay' && Boolean(clip.media) && !clip.keyframes.length;
 }
 
 async function probeOpencl() {
@@ -40,7 +40,7 @@ async function selectProcessing(mode, timeline) {
 }
 
 function processingInfo({ clips }, processing) {
-  const overlays = clips.filter((clip) => clip.trackId === 'overlay-1' && clip.media);
+  const overlays = clips.filter((clip) => clip.trackType === 'overlay' && clip.media);
   return {
     decoder: processing.decode ? 'd3d11va' : 'cpu',
     compositor: !overlays.length ? 'none' : !processing.composite ? 'cpu' :

@@ -1,6 +1,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
+const { easingModes } = require('./timeline-effects.mjs');
 
 const HOST = '127.0.0.1';
 const PORT = 19501;
@@ -56,6 +57,13 @@ const tools = [
   tool('getElement', 'Get one timeline element by id.', { id: string('Element UUID.') }, ['id']),
   tool('getCanvas', 'Get the project canvas dimensions, aspect, and frame rate.'),
   tool('tracks', 'Get all tracks and their element counts.'),
+  tool('addTrack', 'Create an additional picture overlay or audio track.', {
+    type: string('Track type.', { enum: ['overlay', 'audio'] }),
+    name: string('Optional track label.', { maxLength: 40 }),
+  }, ['type']),
+  tool('moveElementToTrack', 'Move a timeline element to a compatible track.', {
+    id: assetId, trackId: string('Destination ID from tracks.'),
+  }, ['id', 'trackId']),
   tool('mediaBin', 'List imported media with names, paths, duration, codecs, and dimensions.'),
   tool('getCapabilities', 'Describe Cutline automation conventions and implemented Edits-compatible tools.'),
   tool('probeMedia', 'Inspect a local media file without adding it to the project.', { path: string('Absolute local file path.') }, ['path']),
@@ -123,12 +131,13 @@ const tools = [
     type: string('Visual transition type.', { enum: ['none', 'dissolve', 'dip-to-black'] }),
     duration: number('Transition duration in seconds. Defaults to 0.5.', { minimum: 0.1, maximum: 3 }),
   }, ['id', 'type']),
-  tool('setTransformKeyframe', 'Add or replace a linear position and scale keyframe on a Video or Overlay clip.', {
+  tool('setTransformKeyframe', 'Add or replace a position and scale keyframe on a video or overlay clip.', {
     id: string('Video or picture overlay clip UUID.'),
     time,
     x: number('Horizontal offset as a percent of the canvas width.', { minimum: -100, maximum: 100 }),
     y: number('Vertical offset as a percent of the canvas height.', { minimum: -100, maximum: 100 }),
     scale: number('Scale as a percent of the fitted picture size.', { minimum: 25, maximum: 250 }),
+    easing: string('Motion to the next keyframe. Defaults to linear for a new keyframe.', { enum: easingModes }),
   }, ['id', 'time', 'x', 'y', 'scale']),
   tool('removeTransformKeyframe', 'Remove a transform keyframe at the given timeline time.', {
     id: string('Video or picture overlay clip UUID.'),
@@ -142,6 +151,7 @@ const tools = [
   }, ['text', 'start', 'duration']),
   tool('addOverlay', 'Place a muted picture-in-picture clip from the media bin.', {
     mediaId: assetId,
+    trackId: string('Optional overlay track ID from tracks.'),
     start: time,
     duration: number('Visible duration in seconds. Defaults to the source duration.', { minimum: 0.04, maximum: 3600 }),
     position: string('Placement on the canvas. Defaults to bottom right.', {

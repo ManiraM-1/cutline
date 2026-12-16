@@ -5,12 +5,10 @@ const { hasGrade, normalizeGrade } = require('./color-grade.mjs');
 const { colorFilters, stageLut } = require('./color-render.cjs');
 const { canDecodeOnGpu, canCompositeOnGpu, openclArgs, processingOnCpu } = require('./video-processing.cjs');
 const { softwareEncoder } = require('./video-encoder.cjs');
-const { outgoingSource, previousAtCut, transitionForClip, validateKeyframes } = require('./timeline-effects.mjs');
+const { easingExpression, outgoingSource, previousAtCut, transitionForClip, validateKeyframes } = require('./timeline-effects.mjs');
+const { canPlaceOnTrack, getTracks, overlayOrder } = require('./timeline-tracks.mjs');
 
 const videoTrack = 'video-main';
-const overlayTrack = 'overlay-1';
-const audioTrack = 'audio-1';
-const textTracks = new Set([overlayTrack, 'captions']);
 const placements = new Map([
   ['top-left', ['W*0.05', 'H*0.05']],
   ['top-right', ['W-w-W*0.05', 'H*0.05']],
@@ -21,6 +19,8 @@ const placements = new Map([
 
 function buildTimeline(project, allowMedia) {
   const mediaById = new Map(project.media.map((media) => [media.id, media]));
+  const tracks = getTracks(project);
+  const trackTypes = new Map(tracks.map(({ id, type }) => [id, type]));
   const clips = project.clips.map((clip) => {
     const { start, sourceStart, sourceEnd, trackId, kind } = clip;
     const duration = sourceEnd - sourceStart;
@@ -28,22 +28,24 @@ function buildTimeline(project, allowMedia) {
         sourceStart < 0 || duration < 0.039) {
       throw new Error('A clip has an invalid time range. Check its timing before exporting.');
     }
-    const timing = { id: clip.id, start, sourceStart, sourceEnd, duration, end: start + duration };
-    if (kind === 'text' && textTracks.has(trackId)) {
+    const media = mediaById.get(clip.mediaId);
+    const trackType = trackTypes.get(trackId);
+    if (!canPlaceOnTrack(clip, media, trackType)) {
+      if (kind !== 'text' && !media) throw new Error('Reimport missing media before exporting.');
+      throw new Error('A clip is on a track that does not support its media type.');
+    }
+    const timing = { id: clip.id, start, sourceStart, sourceEnd, duration, end: start + duration, trackId, trackType };
+    if (kind === 'text') {
       const text = String(clip.text ?? clip.name ?? '').trim();
       if (text.length > 160 || text.includes('\0')) throw new Error('A title or caption contains unsupported text.');
-      return { ...timing, trackId, text: wrapClipText(text) };
+      return { ...timing, text: wrapClipText(text) };
     }
-    const media = mediaById.get(clip.mediaId);
-    if (!media || !allowMedia(media.path)) throw new Error('Reimport missing media before exporting.');
-    const hasExpectedStream = trackId === audioTrack ? media.hasAudio :
-      (trackId === videoTrack || trackId === overlayTrack) && media.hasVideo;
-    if (!hasExpectedStream) throw new Error('A clip is on a track that does not support its media type.');
+    if (!allowMedia(media.path)) throw new Error('Reimport missing media before exporting.');
     if (!media.isImage && (!Number.isFinite(media.duration) || sourceEnd > media.duration + 0.05)) {
       throw new Error('A clip extends beyond its source media. Check its trim before exporting.');
     }
     const volume = Number.isFinite(clip.volume) ? Math.max(0, Math.min(1, clip.volume)) : 1;
-    return { ...timing, trackId, media, volume, position: clip.overlayPosition,
+    return { ...timing, media, volume, position: clip.overlayPosition,
       lutId: clip.lutId, grade: normalizeGrade(clip.grade), keyframes: validateKeyframes(clip.keyframes), transitionIn: clip.transitionIn };
   }).sort((a, b) => a.start - b.start);
 
@@ -54,7 +56,7 @@ function buildTimeline(project, allowMedia) {
       throw new Error('Main-track clips overlap. Move clips apart before exporting.');
     }
   }
-  return { clips, main, duration: Math.max(...clips.map((clip) => clip.end)) };
+  return { clips, main, overlayOrder: overlayOrder(tracks), duration: Math.max(...clips.map((clip) => clip.end)) };
 }
 
 function interpolate(frames, field, time) {
@@ -62,8 +64,9 @@ function interpolate(frames, field, time) {
   for (let index = frames.length - 2; index >= 0; index -= 1) {
     const from = frames[index];
     const to = frames[index + 1];
+    const progress = 'clip((' + time + '-' + from.time + ')/' + (to.time - from.time) + ',0,1)';
     expression = 'if(lt(' + time + ',' + to.time + '),' + from[field] + '+(' + (to[field] - from[field]) +
-      ')*clip((' + time + '-' + from.time + ')/' + (to.time - from.time) + ',0,1),' + expression + ')';
+      ')*(' + easingExpression(from.easing, progress) + '),' + expression + ')';
   }
   return expression;
 }
@@ -186,7 +189,8 @@ async function makeExportArgs(project, timeline, workingDirectory, outputPath, e
 
   let video = 'vbase';
   const audio = ['[abase]'];
-  const overlays = clips.filter((clip) => clip.trackId === overlayTrack && clip.media);
+  const overlays = clips.filter((clip) => clip.trackType === 'overlay' && clip.media)
+    .sort((a, b) => timeline.overlayOrder.get(a.trackId) - timeline.overlayOrder.get(b.trackId));
   const titles = clips.filter((clip) => clip.text);
   for (const [index, clip] of overlays.entries()) {
     const input = addInput(clip);
@@ -242,7 +246,7 @@ async function makeExportArgs(project, timeline, workingDirectory, outputPath, e
     video = result;
   }
 
-  for (const clip of clips.filter((item) => item.trackId === audioTrack && item.volume > 0)) {
+  for (const clip of clips.filter((item) => item.trackType === 'audio' && item.volume > 0)) {
     const input = addInput(clip);
     const label = 'mix' + input;
     filters.push(normalizeAudio(input, clip.duration, clip.volume) +

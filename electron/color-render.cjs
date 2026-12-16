@@ -5,6 +5,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { hasGrade, normalizeGrade } = require('./color-grade.mjs');
 const { cubeText } = require('./lut.mjs');
+const { getTracks } = require('./timeline-tracks.mjs');
 
 const run = promisify(execFile);
 
@@ -75,7 +76,8 @@ function measureColors(pixels) {
 async function readColorScopes(project, clipId, time, allowMedia) {
   const clip = project.clips.find((item) => item.id === clipId);
   const media = project.media.find((item) => item.id === clip?.mediaId);
-  if (!media?.hasVideo || !allowMedia(media.path) || !['video-main', 'overlay-1'].includes(clip.trackId)) {
+  const type = getTracks(project).find((track) => track.id === clip?.trackId)?.type;
+  if (!media?.hasVideo || !allowMedia(media.path) || !['video', 'overlay'].includes(type)) {
     throw new Error('Choose a video or image clip imported into Cutline.');
   }
   const { sourceStart, sourceEnd, start } = clip;

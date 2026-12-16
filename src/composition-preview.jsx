@@ -3,11 +3,12 @@ import { LutPreview } from './lut-preview.jsx';
 import { wrapClipText } from '../electron/text-layout.mjs';
 import { gradeFilter } from '../electron/color-grade.mjs';
 import { outgoingSource, previousAtCut, transformAt, transitionForClip } from '../electron/timeline-effects.mjs';
+import { getTracks, overlayOrder } from '../electron/timeline-tracks.mjs';
 
-function TimelineMedia({ media, clip, displayTime, playing, mediaUrl, className, onError, style, lut }) {
+function TimelineMedia({ media, clip, displayTime, playing, mediaUrl, className, onError, style, lut, trackType }) {
   const element = useRef(null);
-  const isAudio = clip?.trackId === 'audio-1' || !media.hasVideo;
-  const volume = clip?.trackId === 'overlay-1' ? 0 : (clip?.volume ?? 1);
+  const isAudio = trackType === 'audio' || !media.hasVideo;
+  const volume = trackType === 'overlay' ? 0 : (clip?.volume ?? 1);
 
   useEffect(() => {
     const player = element.current;
@@ -49,6 +50,9 @@ export function CompositionPreview({ project, playhead, playing, source, mediaUr
   const active = source ? [] : project.clips
     .filter((clip) => clip.start <= time && time < clip.start + clip.sourceEnd - clip.sourceStart)
     .sort((a, b) => a.start - b.start);
+  const tracks = getTracks(project);
+  const layers = overlayOrder(tracks);
+  const trackTypes = new Map(tracks.map(({ id, type }) => [id, type]));
   const main = active.find((clip) => clip.trackId === 'video-main');
   const transition = main && transitionForClip(main, project.canvas.frameRate);
   const blend = transition ? Math.max(0, Math.min(1, (time - main.start) / transition.duration)) : 1;
@@ -68,7 +72,8 @@ export function CompositionPreview({ project, playhead, playing, source, mediaUr
     const appearance = { ...style, filter: gradeFilter(grade) };
     const lut = clip?.lutId && project.luts?.find((item) => item.id === clip.lutId);
     return media ? (
-      <TimelineMedia key={clip.id} {...{ media, clip, mediaUrl, className, onError, playing, lut }} style={appearance} displayTime={time} />
+      <TimelineMedia key={clip.id} {...{ media, clip, mediaUrl, className, onError, playing, lut }}
+        trackType={trackTypes.get(clip.trackId)} style={appearance} displayTime={time} />
     ) : null;
   };
 
@@ -91,12 +96,13 @@ export function CompositionPreview({ project, playhead, playing, source, mediaUr
             </div>
           )}
         </>}
-      {active.filter((clip) => clip.trackId === 'overlay-1' && clip.kind !== 'text').map((clip) => (
+      {active.filter((clip) => layers.has(clip.trackId) && clip.kind !== 'text')
+        .sort((a, b) => layers.get(a.trackId) - layers.get(b.trackId)).map((clip) => (
         <div className="canvas-overlay" key={clip.id} data-position={clip.overlayPosition || 'bottom-right'} style={transformStyle(clip, 0.32)}>
           {renderMedia(clip, 'canvas-overlay-media')}
         </div>
       ))}
-      {active.filter((clip) => clip.trackId === 'audio-1').map((clip) => renderMedia(clip, 'canvas-audio'))}
+      {active.filter((clip) => trackTypes.get(clip.trackId) === 'audio').map((clip) => renderMedia(clip, 'canvas-audio'))}
       {active.filter((clip) => clip.kind === 'text' && (clip.text ?? clip.name)?.trim()).map((clip) => (
         <div key={clip.id} className="canvas-text" data-caption={clip.trackId === 'captions' || undefined}>
           <span>{wrapClipText(clip.text ?? clip.name)}</span>

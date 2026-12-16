@@ -16,6 +16,7 @@
     "start": "electron .",
     "package:win": "npm run build && electron-builder --win portable --x64",
     "package:win:dir": "npm run build && electron-builder --win dir --x64",
+    "package:win:signed": "npm run build && electron-builder --win portable --x64 --config.forceCodeSigning=true",
     "demo": "vite --host 127.0.0.1",
     "test": "node --test tests/editing.test.js",
     "test:windows": "node --test --test-concurrency=1 tests/windows-editing.test.cjs tests/windows-recording.test.cjs"

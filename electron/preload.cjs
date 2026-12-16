@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('cutline', {
   setupCaptions: () => ipcRenderer.invoke('captions:setup'),
   generateCaptions: () => ipcRenderer.invoke('captions:generate'),
   cancelCaptions: () => ipcRenderer.invoke('captions:cancel'),
+  exportSubtitles: (project) => ipcRenderer.invoke('captions:export-srt', project),
   onCaptionStatus: (callback) => {
     const listener = (_event, value) => callback(value);
     ipcRenderer.on('captions:state', listener);
