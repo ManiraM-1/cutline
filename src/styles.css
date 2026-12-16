@@ -1267,6 +1267,18 @@ button[aria-busy="true"] {
   border-bottom: var(--rule-hair) solid var(--color-rule);
 }
 
+.timeline-tools {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.timeline-tools > * { flex-shrink: 0; }
+
+.timeline-status.has-auto-status {
+  flex-shrink: 0;
+  max-width: 34%;
+}
+
 .auto-edit-button:not(:disabled) {
   border-color: var(--color-accent-2);
   color: var(--color-accent);
@@ -1653,6 +1665,7 @@ button[aria-busy="true"] {
 
   .timeline-status.has-auto-status {
     flex: 1 0 100%;
+    max-width: none;
     justify-content: flex-start;
     font-size: var(--text-xs);
   }
